@@ -22,7 +22,7 @@ jobs:
   # Chore PRs (Dewey learnings, gh-hud toolkit rollouts) skip MegaLinter;
   # test.yml's gitleaks job scans their commits for secrets instead.
   scope:
-    uses: jflowers/ship/.github/workflows/pr-scope.yml@3b0ce8bf47183be402df9eaec16644c213eee5f7 # main, after v0.11.0
+    uses: jflowers/ship/.github/workflows/pr-scope.yml@3b0ce8bf47183be402df9eaec16644c213eee5f7 # v0.12.0
     permissions:
       contents: read
 
