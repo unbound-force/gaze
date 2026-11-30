@@ -161,7 +161,7 @@ That gives CI two useful properties:
 to stderr — so a project-customized agent cannot change CI output.
 
 The [Reusable Workflow](#reusable-workflow) has this behavior from v2.4.0, the
-first release that contains it. Its `gaze-version` default is `v2.6.0`. A
+first release that contains it. Its `gaze-version` default is `v2.7.0`. A
 caller that pins `uses:` below `@v2.4.0`, or passes an older `gaze-version`,
 installs a binary whose adapter output is not validated. (Gaze's own CI
 dogfoods the reusable workflow with `build-from-source: true`, so it always
@@ -190,7 +190,7 @@ thresholds.
 | `max-gaze-crapload` | number | no | — | Fail when the GazeCRAPload exceeds this value. |
 | `min-contract-coverage` | number | no | — | Fail when average contract coverage falls below this percentage. |
 | `opencode-version` | string | no | `1.19.0` | opencode-ai npm version to install. |
-| `gaze-version` | string | no | `v2.6.0` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
+| `gaze-version` | string | no | `v2.7.0` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
 | `build-from-source` | boolean | no | `false` | Build gaze from the checked-out tree instead of installing `gaze-version`. Intended only for the gaze repository's own dogfood job; fails unless the checked-out module is `github.com/unbound-force/gaze/v2`. |
 | `go-version` | string | no | `1.25` | Go toolchain version for the report job. |
 | `analyzer` | string | no | `""` | External analyzer binary (e.g. `gaze-analyzer-typescript`, `gaze-analyzer-python`). When set, the report runs `gaze report <packages> --analyzer=<analyzer>` and `coverprofile` is omitted — the analyzer reads coverage from the artifact contents. |
@@ -362,10 +362,10 @@ jobs:
     needs: test
     permissions:
       contents: read
-    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.6.0
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.7.0
     with:
       coverage-artifact: coverage-out
-      gaze-version: v2.6.0
+      gaze-version: v2.7.0
       max-crapload: 38
       max-gaze-crapload: 6
       min-contract-coverage: 8
@@ -404,7 +404,7 @@ Consumers using an external analyzer (e.g. [reading-stone](https://github.com/ze
 
 ```yaml
   gaze-ai-report:
-    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.6.0
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.7.0
     with:
       coverage-artifact: coverage-out
       analyzer: gaze-analyzer-typescript
@@ -415,7 +415,7 @@ Consumers using an external analyzer (e.g. [reading-stone](https://github.com/ze
       opencode-config: ${{ secrets.OPENCODE_CONFIG_CONTENT }}
 ```
 
-The `analyzer`, `packages`, `setup`, `node-version`, and `python-version` inputs exist only in gaze releases that ship external-analyzer support (v2.6.0 and later). Pinning an older tag together with these inputs fails at workflow load time — GitHub rejects a `with:` block naming inputs the called workflow does not define — so keep the `uses:` pin at or above the release that introduced the inputs you pass.
+The `analyzer`, `packages`, `setup`, `node-version`, and `python-version` inputs exist only in gaze releases that ship external-analyzer support (v2.7.0 and later). Pinning an older tag together with these inputs fails at workflow load time — GitHub rejects a `with:` block naming inputs the called workflow does not define — so keep the `uses:` pin at or above the release that introduced the inputs you pass.
 
 The `setup` input is required in practice whenever `analyzer` is set: the report job runs on its own runner, so the analyzer binary must be installed there before `gaze report` can spawn it — the snippet above assumes the analyzer is the calling repository's own root package; adjust it to wherever your analyzer lives. In analyzer mode the reusable workflow skips `--coverprofile` — the analyzer reads coverage data from its own artifact layout (e.g. `coverage/` or `coverage.xml`) — and the skipped-report path validates the artifact's arrival through the download step's conclusion (`actions/download-artifact` fails when the named artifact does not exist, and an empty artifact cannot be uploaded). `gaze init --ci` scaffolds the Node/Python caller automatically when `go.mod` is absent but `package.json` or `pyproject.toml` is present.
 
