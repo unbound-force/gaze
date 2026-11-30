@@ -106,8 +106,8 @@ func TestReleaseWorkflow_CallsShip(t *testing.T) {
 
 	// Secrets are mapped by name: `secrets: inherit` doesn't cross into
 	// another owner's workflow, so they would arrive empty and the release
-	// would ship unsigned. Ship signs only when all six MACOS_* are present
-	// and fails on a partial set.
+	// would ship unsigned. Ship signs only when all five MACOS_* are present
+	// and fails on a partial set; it finds the identity in the .p12.
 	if release.Secrets.Kind != yaml.MappingNode {
 		t.Fatalf("release job secrets must be a mapping of names, not %q", release.Secrets.Value)
 	}
@@ -115,20 +115,20 @@ func TestReleaseWorkflow_CallsShip(t *testing.T) {
 	if err := release.Secrets.Decode(&secrets); err != nil {
 		t.Fatalf("decode release job secrets: %v", err)
 	}
-	wantSecrets := map[string]string{"HOMEBREW_TAP_TOKEN": "${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}"}
+	wantSecrets := map[string]string{}
 	for _, name := range []string{
 		"MACOS_SIGN_P12",
 		"MACOS_SIGN_PASSWORD",
-		"MACOS_SIGN_IDENTITY",
 		"MACOS_NOTARY_KEY",
 		"MACOS_NOTARY_KEY_ID",
 		"MACOS_NOTARY_ISSUER_ID",
+		"HOMEBREW_TAP_TOKEN",
 	} {
 		wantSecrets[name] = "${{ secrets." + name + " }}"
 	}
 	assertExactMap(t, "secrets", secrets, wantSecrets)
 
-	for _, forbidden := range []string{`vars.MACOS_SIGN_IDENTITY`, `Developer ID Application:`} {
+	for _, forbidden := range []string{`MACOS_SIGN_IDENTITY`, `HOMEBREW_TAP_GITHUB_TOKEN`, `Developer ID Application:`} {
 		if strings.Contains(string(raw), forbidden) {
 			t.Errorf("release workflow must not contain %q", forbidden)
 		}

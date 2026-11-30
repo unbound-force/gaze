@@ -63,19 +63,21 @@ Requires Go 1.25.0 or later. For platform notes and verification steps, see [Ins
 
 Homebrew binaries are code-signed with an Apple Developer ID certificate and notarized by Apple's notary service. macOS Gatekeeper trusts the binary on first run -- no security overrides needed.
 
-**For maintainers**: Signing requires these six repository values:
+**For maintainers**: Signing uses five secrets, plus `HOMEBREW_TAP_TOKEN`
+for the tap:
 
 - `MACOS_SIGN_P12`
 - `MACOS_SIGN_PASSWORD`
-- `MACOS_SIGN_IDENTITY`
 - `MACOS_NOTARY_KEY`
 - `MACOS_NOTARY_KEY_ID`
 - `MACOS_NOTARY_ISSUER_ID`
 
-Configure each value as a GitHub Actions secret. Set `MACOS_SIGN_IDENTITY` to
-the exact Apple Developer ID Application certificate label used by
-`codesign --sign`. When any required secret is not configured, the release
-pipeline produces unsigned binaries and reports which configuration is missing.
+They are unbound-force organization secrets, shared with the org's other
+release repos and set by jflowers/ship's `scripts/secrets-sync.sh`; don't
+add repository copies, which would override them. The signing identity is
+the Developer ID Application certificate in the .p12. When any required
+secret is missing, the release pipeline produces unsigned binaries and
+reports which configuration is missing.
 
 ## Commands
 
