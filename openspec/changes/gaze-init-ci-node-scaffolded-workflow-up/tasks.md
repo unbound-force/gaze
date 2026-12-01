@@ -77,19 +77,19 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run the CI-parity checks locally (derive from
+- [x] 5.1 Run the CI-parity checks locally (derive from
   `.github/workflows/test.yml`): `go build ./cmd/gaze`,
   `go test -race -count=1 -short ./...`, and `golangci-lint run`. All
   must pass; the scaffold package's variant, golden, structure, and
   new guard tests must be green.
-- [ ] 5.2 Confirm the untouched-surface invariants: Go and Python
+- [x] 5.2 Confirm the untouched-surface invariants: Go and Python
   templates and `golden-gaze-ai-report.yml` are byte-identical to the
   pre-change state (`git diff --stat` shows only the Node template,
   Node golden file, `ci_test.go`, the two docs files, and the
   openspec change directory), `minWorkflowTag` and
   `.github/scripts/validate-workflow-floor.sh` are unchanged, and
   `internal/quality/quality.go` is unchanged.
-- [ ] 5.3 Verify constitution alignment per the proposal's assessment
+- [x] 5.3 Verify constitution alignment per the proposal's assessment
   (project constitution, `.specify/memory/constitution.md`): the
   executed staging guard proves Testability (no external services);
   staging under `$RUNNER_TEMP` with the artifact layout unchanged
