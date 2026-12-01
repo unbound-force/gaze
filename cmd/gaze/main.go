@@ -144,7 +144,7 @@ with a warning and the .opencode/ scaffolding proceeds.`,
 	}
 	cmd.Flags().Bool("force", false, "Overwrite existing files")
 	cmd.Flags().Bool("ci", false, "Also scaffold .github/workflows/gaze-ai-report.yml, a starter caller for gaze's reusable AI-report workflow")
-	cmd.Flags().String("gaze-version", "", "Gaze release tag (>= v2.3.0) pinning the scaffolded CI workflow's uses: reference; must be an existing release tag, since validation is offline and cannot prove a tag exists (requires --ci)")
+	cmd.Flags().String("gaze-version", "", "Gaze release tag pinning the scaffolded CI workflow's uses: reference; validated as >= v2.3.0 for Go projects, >= v2.7.0 for Node/Python (the first release whose reusable workflow defines the analyzer inputs their templates pass); must be an existing release tag, since validation is offline and cannot prove a tag exists (requires --ci)")
 	return cmd
 }
 

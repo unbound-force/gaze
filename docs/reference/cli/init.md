@@ -18,7 +18,7 @@ This command takes no positional arguments. It always operates on the current wo
 |------|------|---------|-------------|
 | `--force` | `bool` | `false` | Overwrite all scaffolded files — the nine `.opencode/` assets even when their content is identical, and the CI workflow when run with `--ci`. Without this flag, `.opencode/` files update automatically when their content differs; only the user-owned CI workflow needs `--force` to be regenerated. |
 | `--ci` | `bool` | `false` | Also scaffold `.github/workflows/gaze-ai-report.yml`, a starter caller for gaze's reusable AI-report workflow. Scaffolds a Go caller when `go.mod` is present, a Node caller (TypeScript analyzer) when `package.json` is present, or a Python caller when `pyproject.toml` is present; skipped with a warning when none are found. |
-| `--gaze-version` | `string` | `""` | Gaze release tag (`>= v2.3.0`) pinning the scaffolded CI workflow's `uses:` reference. Requires `--ci`. |
+| `--gaze-version` | `string` | `""` | Gaze release tag pinning the scaffolded CI workflow's `uses:` reference. Validated as `>= v2.3.0` for Go and `>= v2.7.0` for Node/Python (the first release whose reusable workflow defines the analyzer inputs their templates pass). Requires `--ci`. |
 
 ## Scaffolded Files
 
@@ -69,7 +69,7 @@ Behavior details:
 
 - **Report-only by default.** The threshold inputs (`max-crapload`, `max-gaze-crapload`, `min-contract-coverage`) are emitted commented out; the workflow exits 0 until a human chooses values and uncomments them. Governance gates belong to the repository owner, not the scaffolder.
 - **User-owned.** The workflow is never overwritten by later `gaze init --ci` runs (skip-if-present); only `--force` regenerates it, so threshold edits survive re-scaffolding.
-- **Version pinning.** The `uses:` reference is pinned to the gaze release tag resolved from the running binary's build-time version and validated as `>= v2.3.0` — the first release containing the reusable workflow. Dev builds (and any version below the floor) fail closed with an error instead of writing an unusable pin. `--gaze-version` overrides the pin with the same validation; it is rejected without `--ci`, since it affects only the CI scaffolding.
+- **Version pinning.** The `uses:` reference is pinned to the gaze release tag resolved from the running binary's build-time version and validated against the detected caller's floor: `>= v2.3.0` for Go (the first release containing the reusable workflow) and `>= v2.7.0` for Node/Python (the first release whose reusable workflow defines the analyzer inputs their templates pass). Dev builds (and any version below that floor) fail closed with an error instead of writing an unusable pin. `--gaze-version` overrides the pin with the same validation; it is rejected without `--ci`, since it affects only the CI scaffolding.
 - **Go version from `go.mod`.** For Go callers, the workflow's `setup-go` version is read from the module's `go` directive and validated before substitution — never passed through verbatim. When the directive is absent, unreadable, or malformed, the workflow falls back to the reusable workflow's default (`1.25`) with a warning. Node/Python callers use fixed toolchain versions (`24` / `3.12`).
 - **Project marker required.** The caller workflow analyzes from the repository root. When no recognized marker (`go.mod`, `package.json`, `pyproject.toml`) exists at the root, CI scaffolding is skipped with a distinct, non-fatal warning and the `.opencode/` scaffolding proceeds unchanged.
 
@@ -163,6 +163,12 @@ A dev build (or any version below `v2.3.0`) fails closed instead of writing an u
 
 ```text
 Error: gaze version "dev" cannot pin the CI workflow: the reusable AI-report workflow first ships in v2.3.0; install gaze from a release tag (>= v2.3.0) or pass --gaze-version
+```
+
+In a Node or Python project, the floor is higher — the analyzer inputs the caller template passes first ship in `v2.7.0` — so a pin below that release fails closed the same way:
+
+```text
+Error: gaze version "v2.6.0" cannot pin the Node CI workflow: its analyzer inputs first ship in v2.7.0; install gaze from a release tag (>= v2.7.0) or pass --gaze-version
 ```
 
 Pass `--gaze-version v2.7.0` to pin an explicit release tag.
