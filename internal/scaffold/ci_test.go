@@ -1103,7 +1103,7 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 			"packages: ./src/...",
 			"node-version: \"24\"",
 			"setup: npm ci && npm run build && npm link",
-			"cp -r coverage .gaze-artifact/",
+			"cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
 			"reusable_gaze_ai_report.yml@v2.4.0",
 		} {
 			if !strings.Contains(s, want) {
