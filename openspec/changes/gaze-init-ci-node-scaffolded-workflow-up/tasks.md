@@ -17,18 +17,18 @@
 
 ## 2. Golden file and test pin updates (design D5)
 
-- [ ] 2.1 Regenerate
+- [x] 2.1 Regenerate
   `internal/scaffold/testdata/golden-gaze-ai-report-node.yml` from the
   updated template through the existing golden-render path (same fixed
   versions as today), so the golden file reflects the new staging and
   upload steps.
-- [ ] 2.2 Update the Node case of
+- [x] 2.2 Update the Node case of
   `TestRenderCIWorkflowTemplate_VariantYAMLStructure` in
   `internal/scaffold/ci_test.go`: `stageRun` to the new
   `$RUNNER_TEMP` staging command, `uploadPath` to
   `${{ runner.temp }}/gaze-artifact`. Leave the Python case and the Go
   tests untouched.
-- [ ] 2.3 Update the Node subtest of `TestRun_CI_VariantScaffolding`
+- [x] 2.3 Update the Node subtest of `TestRun_CI_VariantScaffolding`
   in `internal/scaffold/ci_test.go`: replace the asserted substring
   `cp -r coverage .gaze-artifact/` with the new staging command
   fragment.
