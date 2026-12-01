@@ -1059,9 +1059,15 @@ func TestNodeWorkflow_StagedUploadContract(t *testing.T) {
 	// .gaze-artifact directory and its upload failed exactly this way
 	// (issue #446). The IsAbs guard above catches the relative pre-fix
 	// shape; this check catches a hidden component surviving on an
-	// absolute path. No component of the resolved upload path may begin
-	// with ".".
-	for _, component := range strings.Split(resolvedUploadPath, string(filepath.Separator)) {
+	// absolute path. Only the portion below the runner-temp root is
+	// scanned (review advisory, test-isolation): the template controls
+	// just that suffix, while the root itself is provided by the runner
+	// environment and is outside the template's control — a test TMPDIR
+	// under ~/.cache would otherwise false-positive on its ".cache"
+	// component, which the template can neither cause nor fix. No
+	// template-controlled component may begin with ".".
+	templateControlledPath := strings.TrimPrefix(resolvedUploadPath, runnerTemp)
+	for _, component := range strings.Split(templateControlledPath, string(filepath.Separator)) {
 		if component != "" && strings.HasPrefix(component, ".") {
 			t.Fatalf("resolved upload path %q has dot-prefixed component %q — actions/upload-artifact v4.4.0+ excludes hidden paths by default (include-hidden-files: false), so the upload would match no files (issue #446)", resolvedUploadPath, component)
 		}
@@ -1102,6 +1108,24 @@ func TestNodeWorkflow_StagedUploadContract(t *testing.T) {
 	staged := filepath.Join(resolvedUploadPath, "coverage", "coverage-final.json")
 	if _, err := os.Stat(staged); err != nil {
 		t.Errorf("staged coverage file %s not found after executing staging command %q (upload path %q): %v", staged, stageRun, uploadPath, err)
+	}
+
+	// Design D1's negative half, asserted per the review advisory
+	// (test-coverage): staging must leave nothing transient in the
+	// scaffolded repository's tree. Enumerate the workspace's top level
+	// and require exactly the synthetic input: any workspace-side copy
+	// the template could regress to — .gaze-artifact, gaze-artifact, or
+	// any other name — fails here, not just the historical hidden one.
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatalf("reading workspace %s after staging: %v", workspace, err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if len(got) != 1 || got[0] != "coverage" {
+		t.Errorf("staging left transient state in the workspace: top-level entries after staging are %v, want exactly [coverage] (design D1: nothing transient may land in the scaffolded repository's tree)", got)
 	}
 }
 
