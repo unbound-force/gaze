@@ -1052,6 +1052,21 @@ func TestNodeWorkflow_StagedUploadContract(t *testing.T) {
 		t.Fatalf("resolved upload path %q is not absolute — upload path %q no longer resolves against the ${{ runner.temp }} expression", resolvedUploadPath, uploadPath)
 	}
 
+	// actions/upload-artifact v4.4.0+ excludes hidden files and
+	// directories from uploads by default (include-hidden-files: false),
+	// so a dot-prefixed path component makes the upload match no files —
+	// the pre-fix workflow staged coverage under the workspace's hidden
+	// .gaze-artifact directory and its upload failed exactly this way
+	// (issue #446). The IsAbs guard above catches the relative pre-fix
+	// shape; this check catches a hidden component surviving on an
+	// absolute path. No component of the resolved upload path may begin
+	// with ".".
+	for _, component := range strings.Split(resolvedUploadPath, string(filepath.Separator)) {
+		if component != "" && strings.HasPrefix(component, ".") {
+			t.Fatalf("resolved upload path %q has dot-prefixed component %q — actions/upload-artifact v4.4.0+ excludes hidden paths by default (include-hidden-files: false), so the upload would match no files (issue #446)", resolvedUploadPath, component)
+		}
+	}
+
 	// The staging command addresses the staging root through the
 	// RUNNER_TEMP environment variable while the upload step addresses
 	// it through the runner.temp expression: both must land on the same
