@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -991,6 +992,101 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 				t.Errorf("%s rendered workflow must not use setup-go", tt.name)
 			}
 		})
+	}
+}
+
+// TestNodeWorkflow_StagedUploadContract guards the Node caller
+// workflow's staged-upload fix for issue #446 by executing the real
+// staging command instead of pinning strings: it renders the Node
+// template, parses it as YAML, extracts the staging step's run command
+// and the upload step's path, resolves the upload path's
+// ${{ runner.temp }} expression against a temp dir, points RUNNER_TEMP
+// at the same dir, and runs the staging command in a synthetic
+// workspace via sh -c. The guard passes only when the staged coverage
+// file lands exactly where the upload path points, with the coverage/
+// prefix preserved (upload-artifact strips the least common ancestor,
+// so a staging that lost the prefix would leave coverage-final.json at
+// the artifact root, where the analyzer does not find it). The sh -c
+// subprocess is millisecond-scale, so the test deliberately carries no
+// testing.Short() guard: the regression must execute end-to-end in the
+// standard -short suite.
+func TestNodeWorkflow_StagedUploadContract(t *testing.T) {
+	rendered := renderVariantTemplate(t, ciWorkflowNodeTemplatePath,
+		filepath.Join("testdata", "golden-gaze-ai-report-node.yml"),
+		ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode})
+
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+		t.Fatalf("rendered Node workflow does not parse as YAML: %v", err)
+	}
+	jobs, ok := doc["jobs"].(map[string]any)
+	if !ok {
+		t.Fatalf("jobs missing or not a mapping: %v", doc["jobs"])
+	}
+	testJob, ok := jobs["test"].(map[string]any)
+	if !ok {
+		t.Fatalf("test job missing: %v", jobs)
+	}
+	stage := workflowStep(t, testJob, "Stage coverage for upload")
+	stageRun, ok := stage["run"].(string)
+	if !ok {
+		t.Fatalf("staging step has no run command: %v", stage)
+	}
+	upload := workflowStep(t, testJob, "Upload coverage")
+	uploadWith, ok := upload["with"].(map[string]any)
+	if !ok {
+		t.Fatalf("upload step with block missing: %v", upload["with"])
+	}
+	uploadPath, ok := uploadWith["path"].(string)
+	if !ok {
+		t.Fatalf("upload step path missing or not a string: %v", uploadWith["path"])
+	}
+
+	// Resolve the workflow expression against a concrete runner-temp
+	// dir. The substitution is expression resolution rather than path
+	// construction, so string replacement is the right tool here; every
+	// path built from the result goes through filepath.Join.
+	runnerTemp := t.TempDir()
+	resolvedUploadPath := strings.ReplaceAll(uploadPath, "${{ runner.temp }}", runnerTemp)
+	if !filepath.IsAbs(resolvedUploadPath) {
+		t.Fatalf("resolved upload path %q is not absolute — upload path %q no longer resolves against the ${{ runner.temp }} expression", resolvedUploadPath, uploadPath)
+	}
+
+	// The staging command addresses the staging root through the
+	// RUNNER_TEMP environment variable while the upload step addresses
+	// it through the runner.temp expression: both must land on the same
+	// directory for the staged tree to reach the upload.
+	t.Setenv("RUNNER_TEMP", runnerTemp)
+
+	// Synthetic workspace standing in for the checked-out repository
+	// after the "Test with coverage" step: a coverage/ directory holding
+	// the coverage-final.json the analyzer's download step expects at
+	// the conventional prefixed path.
+	workspace := t.TempDir()
+	coverageDir := filepath.Join(workspace, "coverage")
+	if err := os.MkdirAll(coverageDir, 0o755); err != nil {
+		t.Fatalf("creating synthetic coverage dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(coverageDir, "coverage-final.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatalf("creating synthetic coverage-final.json: %v", err)
+	}
+
+	// Execute the scaffolded staging command verbatim from the
+	// workspace, exactly as the runner step would.
+	cmd := exec.Command("sh", "-c", stageRun)
+	cmd.Dir = workspace
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("executing staging command %q in %s: %v\noutput:\n%s", stageRun, workspace, err, out)
+	}
+
+	// The contract: the staged file exists at the resolved upload path
+	// with the coverage/ prefix preserved. upload-artifact strips the
+	// least common ancestor of the upload path, so an unprefixed copy
+	// would leave coverage-final.json at the artifact root where the
+	// analyzer does not look for it.
+	staged := filepath.Join(resolvedUploadPath, "coverage", "coverage-final.json")
+	if _, err := os.Stat(staged); err != nil {
+		t.Errorf("staged coverage file %s not found after executing staging command %q (upload path %q): %v", staged, stageRun, uploadPath, err)
 	}
 }
 
