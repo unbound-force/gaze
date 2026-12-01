@@ -57,13 +57,13 @@ jobs:
       # preserves the coverage/ prefix so the analyzer finds its files
       # at the conventional workspace path after download.
       - name: Stage coverage for upload
-        run: mkdir -p .gaze-artifact && cp -r coverage .gaze-artifact/
+        run: mkdir -p "$RUNNER_TEMP/gaze-artifact" && cp -r coverage "$RUNNER_TEMP/gaze-artifact/"
 
       - name: Upload coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: coverage-out
-          path: .gaze-artifact
+          path: ${{ runner.temp }}/gaze-artifact
           # The staging step above guards a missing coverage/ dir, but
           # mkdir -p still creates .gaze-artifact when coverage/ exists
           # yet is empty, so the upload itself must fail loudly too —
