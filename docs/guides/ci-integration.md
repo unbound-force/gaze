@@ -314,9 +314,9 @@ In a repository with a recognized project marker at the root, this writes
 its own `test` job and calls the reusable workflow with the coverage
 artifact and the `OPENCODE_CONFIG_CONTENT` secret:
 
-* **Go** (`go.mod` present): checkout → `setup-go` (version from `go` directive) → `go test -race -count=1 -short -coverprofile=coverage.out ./...` → upload `coverage.out`
-* **Node** (`package.json` present, no `go.mod`): checkout → `setup-node` (24) → `npm ci` → `npm test -- --coverage` → staged `coverage/` upload (staging preserves the `coverage/` prefix through the artifact); caller passes `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`, `node-version: "24"`, and `setup: npm ci && npm run build && npm link` so the report job installs the analyzer on its own runner
-* **Python** (`pyproject.toml` present, no `go.mod`/`package.json`): checkout → `setup-python` (3.12) → `pip install -e . && pip install pytest pytest-cov` → `pytest --cov` → upload `coverage.xml`; caller passes `analyzer: gaze-analyzer-python`, `packages: ./src/...`, `python-version: "3.12"`, and `setup: pip install -e .` so the report job installs the analyzer on its own runner
+- **Go** (`go.mod` present): checkout → `setup-go` (version from `go` directive) → `go test -race -count=1 -short -coverprofile=coverage.out ./...` → upload `coverage.out`
+- **Node** (`package.json` present, no `go.mod`): checkout → `setup-node` (24) → `npm ci` → `npm test -- --coverage` → stage `coverage/` under `$RUNNER_TEMP` (outside the workspace, outside hidden paths) before upload, preserving the `coverage/` prefix in the artifact; caller passes `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`, `node-version: "24"`, and `setup: npm ci && npm run build && npm link` so the report job installs the analyzer on its own runner. Consumers scaffolded on the broken v2.7.0 staging (a hidden `.gaze-artifact` directory in the workspace that uploaded nothing) should regenerate with `gaze init --ci --force` or hand-apply the staging change.
+- **Python** (`pyproject.toml` present, no `go.mod`/`package.json`): checkout → `setup-python` (3.12) → `pip install -e . && pip install pytest pytest-cov` → `pytest --cov` → upload `coverage.xml`; caller passes `analyzer: gaze-analyzer-python`, `packages: ./src/...`, `python-version: "3.12"`, and `setup: pip install -e .` so the report job installs the analyzer on its own runner
 
 The `uses:` pin is resolved from the running gaze binary's version
 and validated (`>= v2.3.0`); dev builds fail closed rather than writing an
