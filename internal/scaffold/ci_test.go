@@ -826,8 +826,8 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 			withVersion:    "24",
 			installRun:     "npm ci",
 			testRun:        "npm test -- --coverage",
-			stageRun:       "mkdir -p .gaze-artifact && cp -r coverage .gaze-artifact/",
-			uploadPath:     ".gaze-artifact",
+			stageRun:       "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
+			uploadPath:     "${{ runner.temp }}/gaze-artifact",
 			setupInput:     "npm ci && npm run build && npm link",
 		},
 		{
