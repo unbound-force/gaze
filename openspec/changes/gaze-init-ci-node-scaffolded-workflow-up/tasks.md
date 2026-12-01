@@ -1,12 +1,12 @@
 ## 1. Template fix (design D1, D2)
 
-- [ ] 1.1 Update `internal/scaffold/assets/ci/gaze-ai-report-node.yml`:
+- [x] 1.1 Update `internal/scaffold/assets/ci/gaze-ai-report-node.yml`:
   change the "Stage coverage for upload" step's run command to
   `mkdir -p "$RUNNER_TEMP/gaze-artifact" && cp -r coverage "$RUNNER_TEMP/gaze-artifact/"`
   and the "Upload coverage" step's path to
   `${{ runner.temp }}/gaze-artifact`. Keep `name: coverage-out`,
   `if-no-files-found: error`, and the upload-artifact pin unchanged.
-- [ ] 1.2 Rewrite the template's staging-related comment blocks in the
+- [x] 1.2 Rewrite the template's staging-related comment blocks in the
   same file: keep the least-common-ancestor rationale, add the
   hidden-path exclusion rationale (`actions/upload-artifact` v4.4.0+
   excludes dot-prefixed paths by default, so staging lives under
