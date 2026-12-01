@@ -319,7 +319,10 @@ artifact and the `OPENCODE_CONFIG_CONTENT` secret:
 - **Python** (`pyproject.toml` present, no `go.mod`/`package.json`): checkout → `setup-python` (3.12) → `pip install -e . && pip install pytest pytest-cov` → `pytest --cov` → upload `coverage.xml`; caller passes `analyzer: gaze-analyzer-python`, `packages: ./src/...`, `python-version: "3.12"`, and `setup: pip install -e .` so the report job installs the analyzer on its own runner
 
 The `uses:` pin is resolved from the running gaze binary's version
-and validated (`>= v2.3.0`); dev builds fail closed rather than writing an
+and validated against the detected caller's floor: `>= v2.3.0` for Go
+(the first release containing the reusable workflow) and `>= v2.7.0` for
+Node/Python (the first release whose reusable workflow defines the analyzer
+inputs their templates pass). Dev builds fail closed rather than writing an
 unusable pin, and `--gaze-version` overrides the pin with the same
 validation. For Go, the `setup-go` version is read from the module's `go`
 directive. When no recognized marker (`go.mod`, `package.json`, `pyproject.toml`) exists at the repository root, CI scaffolding
@@ -415,7 +418,7 @@ Consumers using an external analyzer (e.g. [reading-stone](https://github.com/ze
       opencode-config: ${{ secrets.OPENCODE_CONFIG_CONTENT }}
 ```
 
-The `analyzer`, `packages`, `setup`, `node-version`, and `python-version` inputs exist only in gaze releases that ship external-analyzer support (v2.7.0 and later). Pinning an older tag together with these inputs fails at workflow load time — GitHub rejects a `with:` block naming inputs the called workflow does not define — so keep the `uses:` pin at or above the release that introduced the inputs you pass.
+The `analyzer`, `packages`, `setup`, `node-version`, and `python-version` inputs exist only in gaze releases that ship external-analyzer support (v2.7.0 and later). Pinning an older tag together with these inputs fails at workflow load time — GitHub rejects a `with:` block naming inputs the called workflow does not define — so keep the `uses:` pin at or above the release that introduced the inputs you pass. `gaze init --ci` enforces this floor at scaffold time: its Node and Python caller templates pass these inputs, so the scaffold validates the pin against `v2.7.0` and fails closed rather than writing a workflow GitHub would reject at load time.
 
 The `setup` input is required in practice whenever `analyzer` is set: the report job runs on its own runner, so the analyzer binary must be installed there before `gaze report` can spawn it — the snippet above assumes the analyzer is the calling repository's own root package; adjust it to wherever your analyzer lives. In analyzer mode the reusable workflow skips `--coverprofile` — the analyzer reads coverage data from its own artifact layout (e.g. `coverage/` or `coverage.xml`) — and the skipped-report path validates the artifact's arrival through the download step's conclusion (`actions/download-artifact` fails when the named artifact does not exist, and an empty artifact cannot be uploaded). `gaze init --ci` scaffolds the Node/Python caller automatically when `go.mod` is absent but `package.json` or `pyproject.toml` is present.
 

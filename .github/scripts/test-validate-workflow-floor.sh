@@ -4,9 +4,13 @@
 #
 # Two layers:
 #   1. Repository-state invariants — this repository itself must stay
-#      governed by the floor validation. If the minWorkflowTag constant
-#      moves or the reusable workflow disappears, the validator's
-#      legacy-skip path would silently skip releases; fail here instead.
+#      governed by the floor validation. The expected floor set —
+#      minWorkflowTag and minAnalyzerWorkflowTag, each declared exactly
+#      once, canonical, and pinned to v2.3.0 / v2.7.0 — and the reusable
+#      workflow's analyzer inputs are asserted directly, so a floor
+#      constant added, removed, renamed, or relocated (or the workflow
+#      losing its analyzer inputs) fails here instead of letting the
+#      validator silently skip releases.
 #   2. Synthetic-repo cases — each case builds a throwaway git repo with a
 #      controlled scaffold.go, workflow file, and tag layout, then asserts
 #      the validator's exit status.
@@ -20,24 +24,106 @@ temporary_directory="$(mktemp -d)"
 trap 'rm -rf "$temporary_directory"' EXIT
 
 workflow_file=".github/workflows/reusable_gaze_ai_report.yml"
+analyzer_input_pattern='^[[:space:]]*analyzer:'
 
 # --- Repository-state invariants -------------------------------------------
+#
+# Pin the exact floor set this repository must carry: the Go-variant floor
+# (minWorkflowTag) and the analyzer floor for the Node/Python variants
+# (minAnalyzerWorkflowTag). Discovery mirrors the validator's shape-based
+# min...Tag grammar, so a floor renamed outside the convention, relocated
+# out of scaffold.go, joined by a third declaration, or repinned fails here
+# until the expectations — and the validator's coverage of them — are
+# consciously reviewed.
 
-floor_lines=()
-mapfile -t floor_lines < <(grep -E '^[[:space:]]*const minWorkflowTag = "[^"]*"' \
-  "$repository_root/internal/scaffold/scaffold.go")
-if [[ ${#floor_lines[@]} -ne 1 ]]; then
-  printf 'expected exactly one minWorkflowTag declaration in internal/scaffold/scaffold.go, found %d\n' \
-    "${#floor_lines[@]}" >&2
+expected_go_floor="v2.3.0"
+expected_analyzer_floor="v2.7.0"
+expected_floor_count=2
+floor_pattern='^[[:space:]]*const (min[A-Za-z]*Tag) = "([^"]*)"'
+
+# floor_declaration_count <name> prints how many discovered declarations
+# carry <name>.
+floor_declaration_count() {
+  local name="$1" i count=0
+  for (( i=0; i<${#floor_names[@]}; i++ )); do
+    if [[ "${floor_names[i]}" == "$name" ]]; then
+      count=$((count + 1))
+    fi
+  done
+  printf '%s\n' "$count"
+}
+
+# floor_value <name> prints the value of <name>'s single declaration.
+floor_value() {
+  local name="$1" i
+  for (( i=0; i<${#floor_names[@]}; i++ )); do
+    if [[ "${floor_names[i]}" == "$name" ]]; then
+      printf '%s\n' "${floor_values[i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ ! -f "$repository_root/internal/scaffold/scaffold.go" ]]; then
+  printf 'internal/scaffold/scaffold.go is missing; the workflow-floor constants have moved\n' >&2
   exit 1
 fi
-repo_floor="$(printf '%s\n' "${floor_lines[0]}" | sed -E 's/^[[:space:]]*const minWorkflowTag = "([^"]*)".*$/\1/')"
-if [[ ! "$repo_floor" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  printf 'workflow floor must be a canonical release tag, found: %s\n' "$repo_floor" >&2
+
+floor_names=()
+floor_values=()
+while IFS= read -r floor_line || [[ -n "$floor_line" ]]; do
+  if [[ "$floor_line" =~ $floor_pattern ]]; then
+    floor_names+=("${BASH_REMATCH[1]}")
+    floor_values+=("${BASH_REMATCH[2]}")
+  fi
+done <"$repository_root/internal/scaffold/scaffold.go"
+
+if [[ ${#floor_names[@]} -ne "$expected_floor_count" ]]; then
+  printf 'expected exactly %d workflow-floor declarations in internal/scaffold/scaffold.go (minWorkflowTag, minAnalyzerWorkflowTag); found %d\n' \
+    "$expected_floor_count" "${#floor_names[@]}" >&2
   exit 1
 fi
+
+for expected_name in minWorkflowTag minAnalyzerWorkflowTag; do
+  count="$(floor_declaration_count "$expected_name")"
+  if [[ "$count" -ne 1 ]]; then
+    printf 'expected exactly one %s declaration in internal/scaffold/scaffold.go, found %s\n' \
+      "$expected_name" "$count" >&2
+    exit 1
+  fi
+done
+
+repo_go_floor="$(floor_value minWorkflowTag)"
+repo_analyzer_floor="$(floor_value minAnalyzerWorkflowTag)"
+
+canonical_tag_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+if [[ ! "$repo_go_floor" =~ $canonical_tag_pattern ]]; then
+  printf 'minWorkflowTag must be a canonical release tag, found: %s\n' "$repo_go_floor" >&2
+  exit 1
+fi
+if [[ ! "$repo_analyzer_floor" =~ $canonical_tag_pattern ]]; then
+  printf 'minAnalyzerWorkflowTag must be a canonical release tag, found: %s\n' "$repo_analyzer_floor" >&2
+  exit 1
+fi
+if [[ "$repo_go_floor" != "$expected_go_floor" ]]; then
+  printf 'minWorkflowTag is pinned to %s; expected %s (the first release tag containing %s)\n' \
+    "$repo_go_floor" "$expected_go_floor" "$workflow_file" >&2
+  exit 1
+fi
+if [[ "$repo_analyzer_floor" != "$expected_analyzer_floor" ]]; then
+  printf 'minAnalyzerWorkflowTag is pinned to %s; expected %s (the first release tag whose workflow defines the analyzer inputs)\n' \
+    "$repo_analyzer_floor" "$expected_analyzer_floor" >&2
+  exit 1
+fi
+
 if [[ ! -f "$repository_root/$workflow_file" ]]; then
   printf 'repository is missing %s\n' "$workflow_file" >&2
+  exit 1
+fi
+if ! grep -Eq "$analyzer_input_pattern" "$repository_root/$workflow_file"; then
+  printf '%s does not define the analyzer inputs (analyzer: input key) that minAnalyzerWorkflowTag points at\n' \
+    "$workflow_file" >&2
   exit 1
 fi
 
@@ -65,6 +151,23 @@ write_scaffold() {
 write_workflow() {
   mkdir -p "$repo/.github/workflows"
   printf 'name: Reusable Gaze AI Report\n' >"$repo/$workflow_file"
+}
+
+# write_workflow_with_analyzer_inputs writes the reusable workflow with the
+# analyzer: input key defined — the workflow shape minAnalyzerWorkflowTag
+# points at.
+write_workflow_with_analyzer_inputs() {
+  mkdir -p "$repo/.github/workflows"
+  {
+    printf 'name: Reusable Gaze AI Report\n'
+    printf 'on:\n'
+    printf '  workflow_call:\n'
+    printf '    inputs:\n'
+    printf '      analyzer:\n'
+    printf '        description: External analyzer command\n'
+    printf '        type: string\n'
+    printf '        required: false\n'
+  } >"$repo/$workflow_file"
 }
 
 commit_repo() {
@@ -162,4 +265,79 @@ write_scaffold 'const minWorkflowTag = "v2.3.0"'
 commit_repo
 run_case floor-without-workflow v2.3.0 "$repo" 2
 
-printf 'workflow-floor and repository-state validation passed: 14 cases\n'
+# Multi-floor cases: the Go floor plus the analyzer floor
+# (minAnalyzerWorkflowTag), exercising per-floor validation and the
+# analyzer-inputs proof.
+
+# Dual-floor repo mirroring the real repository's history: the Go floor tag
+# predates the analyzer inputs, the analyzer floor tag ships them, and the
+# tree's workflow defines the analyzer inputs (required in any tree bearing
+# minAnalyzerWorkflowTag).
+init_repo dual-floor
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.7.0"'
+write_workflow
+commit_repo
+git -C "$repo" tag v2.3.0
+write_workflow_with_analyzer_inputs
+commit_repo
+git -C "$repo" tag v2.7.0
+dual_floor_repo="$repo"
+
+run_case below-analyzer-floor v2.6.9 "$dual_floor_repo" 1
+run_case analyzer-at-floor v2.7.0 "$dual_floor_repo" 0
+run_case above-both-floors v2.8.0 "$dual_floor_repo" 0
+
+# Above both floors, but the analyzer floor tag does not exist; the Go
+# floor tag does, so the failure can only come from the analyzer floor.
+init_repo dual-floor-no-analyzer-tag
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.7.0"'
+write_workflow_with_analyzer_inputs
+commit_repo
+git -C "$repo" tag v2.3.0
+run_case above-both-missing-analyzer-floor-tag v2.8.0 "$repo" 1
+
+# Above both floors with both tags present, but the analyzer floor tag
+# points at a workflow that predates the analyzer inputs.
+init_repo analyzer-tag-without-inputs
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.7.0"'
+write_workflow
+commit_repo
+git -C "$repo" tag v2.3.0
+git -C "$repo" tag v2.7.0
+write_workflow_with_analyzer_inputs
+commit_repo
+run_case analyzer-floor-tag-without-analyzer-inputs v2.8.0 "$repo" 1
+
+# Tree bearing the analyzer floor whose workflow never defines the analyzer
+# inputs: repository-state failure regardless of the requested tag.
+init_repo tree-without-analyzer-inputs
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.7.0"'
+write_workflow
+commit_repo
+run_case tree-without-analyzer-inputs v2.7.0 "$repo" 2
+
+# Second floor below the tag: the Go floor is fully satisfied (its tag
+# exists and contains the workflow), so the exit-1 failure can only come
+# from the second declaration — a validator that ignored
+# minAnalyzerWorkflowTag would pass this run.
+init_repo second-floor-below-tag
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.6.0"'
+write_workflow_with_analyzer_inputs
+commit_repo
+git -C "$repo" tag v2.3.0
+run_case second-floor-below-tag v2.6.5 "$repo" 1
+
+# Malformed analyzer floor value in the second declaration.
+init_repo malformed-analyzer-floor
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "banana"'
+write_workflow_with_analyzer_inputs
+commit_repo
+run_case malformed-analyzer-floor v2.4.0 "$repo" 2
+
+printf 'workflow-floor and repository-state validation passed: 22 cases\n'

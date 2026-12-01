@@ -1,25 +1,35 @@
 #!/usr/bin/env bash
 #
 # Release-time consistency check between the tag being released and the
-# workflow floor embedded in `gaze init --ci`.
+# workflow floors embedded in `gaze init --ci`.
 #
 # `gaze init --ci` pins the scaffolded CI workflow to the gaze release tag
-# and rejects tags below the minWorkflowTag floor declared in
-# internal/scaffold/scaffold.go. A release below that floor would ship a
-# binary that fails its own --ci validation; a release above it presumes the
-# floor tag exists and contains the reusable workflow. This script fails the
-# release workflow when either invariant breaks.
+# and rejects tags below the floor constants declared in
+# internal/scaffold/scaffold.go -- one floor per CI variant:
+# minWorkflowTag for the Go variant, minAnalyzerWorkflowTag for the
+# Node/Python variants whose templates pass analyzer inputs that first
+# ship at that floor. A release below any floor would ship a binary that
+# fails its own --ci validation; a release above a floor presumes the
+# floor tag exists and contains the reusable workflow (and, for the
+# analyzer floor, that the workflow defines the analyzer inputs). This
+# script fails the release workflow when any of those invariants break.
+#
+# Floor discovery is shape-based: every declaration following the
+# min...Tag naming convention is parsed and validated, so a floor added
+# later is governed automatically. The gate never loosens to "at most one
+# floor".
 #
 # Usage: validate-workflow-floor.sh -- <release-tag> [repo-root]
 #   <release-tag>  the tag being released (strict vX.Y.Z[-prerelease] form)
 #   [repo-root]    repository root to validate against (default: .)
 #
 # Exits:
-#   0  tag is consistent with the floor, or the tree predates floor governance
-#   1  validation failure (tag below floor; floor tag missing or incomplete)
+#   0  tag is consistent with every floor, or the tree predates floor governance
+#   1  validation failure (tag below a floor; a floor tag missing or
+#      incomplete, or, for the analyzer floor, lacking the analyzer inputs)
 #   2  usage error, malformed release tag, or malformed repository state
-#      (duplicate, malformed, or pre-release floor constant; unreadable
-#      scaffold.go; floor-bearing tree missing the reusable workflow)
+#      (duplicate or malformed floor declarations; unreadable scaffold.go;
+#      floor-bearing tree missing the reusable workflow or the analyzer inputs)
 
 set -euo pipefail
 export LC_ALL=C
@@ -33,6 +43,11 @@ release_tag="$2"
 repo_root="${3:-.}"
 scaffold_go="$repo_root/internal/scaffold/scaffold.go"
 workflow_path=".github/workflows/reusable_gaze_ai_report.yml"
+# The analyzer floor is identified by its conventional constant name; its
+# proof is the analyzer: input key in the reusable workflow (the five
+# analyzer inputs shipped atomically in one release, so one key proves it).
+analyzer_floor_name="minAnalyzerWorkflowTag"
+analyzer_input_pattern='^[[:space:]]*analyzer:'
 
 # parse_release <tag> sets parsed_major, parsed_minor, parsed_patch, and
 # parsed_pre globals; returns 1 for any tag that is not strict canonical
@@ -64,8 +79,9 @@ compare_number() {
 # compare_release <tag-a> <tag-b> prints -1, 0, or 1: the semver precedence
 # of tag-a relative to tag-b. A pre-release of a version sorts below the
 # canonical release; two pre-releases of the same version compare lexically,
-# which is correct here because the floor is rejected below unless canonical,
-# so at most one operand (the release tag) can carry a pre-release suffix.
+# which is correct here because the floors are rejected below unless
+# canonical, so at most one operand (the release tag) can carry a
+# pre-release suffix.
 compare_release() {
   parse_release "$1"
   local a_major="$parsed_major" a_minor="$parsed_minor" a_patch="$parsed_patch" a_pre="$parsed_pre"
@@ -109,63 +125,116 @@ if ! parse_release "$release_tag"; then
   exit 2
 fi
 
-# Extract the floor from the source of truth. The value is never duplicated
-# here: this script greps internal/scaffold/scaffold.go so the gate and the
-# scaffold cannot drift apart.
-floor_lines=()
+# Discover every floor declaration from the source of truth. The values are
+# never duplicated here: this script greps internal/scaffold/scaffold.go so
+# the gate and the scaffold cannot drift apart. Discovery follows the
+# min...Tag naming convention instead of an enumerated name list, so a
+# floor constant added later is validated automatically; the gate never
+# loosens to "at most one floor".
+floor_names=()
+floor_values=()
 if [[ -f "$scaffold_go" ]]; then
   matches_file="$(mktemp)"
   trap 'rm -f "$matches_file"' EXIT
   grep_status=0
-  grep -E '^[[:space:]]*const minWorkflowTag = "[^"]*"' "$scaffold_go" >"$matches_file" || grep_status=$?
+  grep -E '^[[:space:]]*const min[A-Za-z]*Tag = "[^"]*"' "$scaffold_go" >"$matches_file" || grep_status=$?
   if (( grep_status > 1 )); then
-    printf '::error::could not read %s to extract the workflow floor (grep status %d)\n' "$scaffold_go" "$grep_status"
+    printf '::error::could not read %s to extract the workflow floors (grep status %d)\n' "$scaffold_go" "$grep_status"
     exit 2
   fi
-  mapfile -t floor_lines <"$matches_file"
+  floor_pattern='^[[:space:]]*const (min[A-Za-z]*Tag) = "([^"]*)"'
+  while IFS= read -r floor_line; do
+    if [[ "$floor_line" =~ $floor_pattern ]]; then
+      floor_names+=("${BASH_REMATCH[1]}")
+      floor_values+=("${BASH_REMATCH[2]}")
+    else
+      # Fail closed if the discovery grep and this parser ever disagree:
+      # silently dropping a matched declaration would loosen the gate.
+      printf '::error::failed to parse floor declaration in %s: %s\n' "$scaffold_go" "$floor_line"
+      exit 2
+    fi
+  done <"$matches_file"
 fi
-if [[ ${#floor_lines[@]} -eq 0 ]]; then
-  printf '::notice::no minWorkflowTag constant in internal/scaffold/scaffold.go; tree predates workflow-floor governance, skipping\n'
+if [[ ${#floor_names[@]} -eq 0 ]]; then
+  printf '::notice::no min...Tag workflow-floor constant in internal/scaffold/scaffold.go; tree predates workflow-floor governance, skipping\n'
   exit 0
 fi
-if [[ ${#floor_lines[@]} -gt 1 ]]; then
-  printf '::error::expected exactly one minWorkflowTag declaration in internal/scaffold/scaffold.go, found %d\n' "${#floor_lines[@]}"
-  exit 2
-fi
-floor="$(printf '%s\n' "${floor_lines[0]}" | sed -E 's/^[[:space:]]*const minWorkflowTag = "([^"]*)".*$/\1/')"
-if ! parse_release "$floor"; then
-  printf '::error::malformed minWorkflowTag value in internal/scaffold/scaffold.go: %s\n' "$floor"
-  exit 2
-fi
-if [[ -n "$parsed_pre" ]]; then
-  printf '::error::workflow floor must be a canonical release tag, found pre-release floor: %s\n' "$floor"
-  exit 2
-fi
 
-# A floor-bearing tree must ship the workflow the floor points at.
+# A floor name declared more than once is ambiguous repository state.
+for (( i=0; i<${#floor_names[@]}; i++ )); do
+  for (( j=i+1; j<${#floor_names[@]}; j++ )); do
+    if [[ "${floor_names[i]}" == "${floor_names[j]}" ]]; then
+      printf '::error::duplicate floor declaration %s in internal/scaffold/scaffold.go\n' "${floor_names[i]}"
+      exit 2
+    fi
+  done
+done
+
+# Every floor value must be a canonical release tag.
+for (( i=0; i<${#floor_names[@]}; i++ )); do
+  if ! parse_release "${floor_values[i]}"; then
+    printf '::error::malformed %s value in internal/scaffold/scaffold.go: %s\n' "${floor_names[i]}" "${floor_values[i]}"
+    exit 2
+  fi
+  if [[ -n "$parsed_pre" ]]; then
+    printf '::error::workflow floor must be a canonical release tag, found pre-release %s value: %s\n' "${floor_names[i]}" "${floor_values[i]}"
+    exit 2
+  fi
+done
+
+# A floor-bearing tree must ship the workflow the floors point at.
 if [[ ! -f "$repo_root/$workflow_path" ]]; then
   printf '::error::floor-bearing tree must contain %s\n' "$workflow_path"
   exit 2
 fi
 
-precedence="$(compare_release "$release_tag" "$floor")"
-if [[ "$precedence" == "-1" ]]; then
-  printf '::error::release tag %s is below the workflow floor %s: the released binary would fail its own --ci validation\n' "$release_tag" "$floor"
-  exit 1
-fi
-if [[ "$precedence" == "0" ]]; then
-  printf 'release tag %s ships the reusable AI-report workflow at the workflow floor\n' "$release_tag"
-  exit 0
+# A tree bearing the analyzer floor must itself define the analyzer inputs
+# its Node/Python templates pass -- the per-floor analog of the
+# workflow-presence check above, and the only proof for the
+# release-equals-analyzer-floor case, where no tag-level check runs.
+has_analyzer_floor=false
+for (( i=0; i<${#floor_names[@]}; i++ )); do
+  if [[ "${floor_names[i]}" == "$analyzer_floor_name" ]]; then
+    has_analyzer_floor=true
+  fi
+done
+if [[ "$has_analyzer_floor" == true ]] &&
+  ! grep -Eq "$analyzer_input_pattern" "$repo_root/$workflow_path"; then
+  printf '::error::tree bearing %s must define the analyzer inputs (analyzer: input key) in %s\n' "$analyzer_floor_name" "$workflow_path"
+  exit 2
 fi
 
-# Above the floor: the floor tag must exist and contain the workflow, proving
-# the scaffold's pin has something real to point at.
-if ! git -C "$repo_root" rev-parse -q --verify "refs/tags/$floor" >/dev/null; then
-  printf '::error::release tag %s exceeds the workflow floor %s, but tag %s does not exist in the repository\n' "$release_tag" "$floor" "$floor"
-  exit 1
-fi
-if ! git -C "$repo_root" show "$floor:$workflow_path" >/dev/null 2>&1; then
-  printf '::error::release tag %s exceeds the workflow floor %s, but tag %s does not contain %s\n' "$release_tag" "$floor" "$floor" "$workflow_path"
-  exit 1
-fi
-printf 'release tag %s is above workflow floor %s; floor tag exists and contains %s\n' "$release_tag" "$floor" "$workflow_path"
+# Validate every floor against the release tag: below -- the released
+# binary would fail its own --ci validation; at -- this release ships what
+# the floor points at; above -- the floor tag must exist and contain the
+# workflow (and, for the analyzer floor, define the analyzer inputs),
+# proving the scaffold's pin has something real to point at.
+for (( i=0; i<${#floor_names[@]}; i++ )); do
+  floor_name="${floor_names[i]}"
+  floor="${floor_values[i]}"
+  precedence="$(compare_release "$release_tag" "$floor")"
+  if [[ "$precedence" == "-1" ]]; then
+    printf '::error::release tag %s is below the workflow floor %s (%s): the released binary would fail its own --ci validation\n' "$release_tag" "$floor" "$floor_name"
+    exit 1
+  fi
+  if [[ "$precedence" == "0" ]]; then
+    printf 'release tag %s ships the reusable AI-report workflow at workflow floor %s (%s)\n' "$release_tag" "$floor" "$floor_name"
+    continue
+  fi
+  if ! git -C "$repo_root" rev-parse -q --verify "refs/tags/$floor" >/dev/null; then
+    printf '::error::release tag %s exceeds the workflow floor %s (%s), but tag %s does not exist in the repository\n' "$release_tag" "$floor" "$floor_name" "$floor"
+    exit 1
+  fi
+  if ! floor_workflow="$(git -C "$repo_root" show "$floor:$workflow_path" 2>/dev/null)"; then
+    printf '::error::release tag %s exceeds the workflow floor %s (%s), but tag %s does not contain %s\n' "$release_tag" "$floor" "$floor_name" "$floor" "$workflow_path"
+    exit 1
+  fi
+  if [[ "$floor_name" == "$analyzer_floor_name" ]] &&
+    ! grep -Eq "$analyzer_input_pattern" <<<"$floor_workflow"; then
+    printf '::error::release tag %s exceeds the analyzer workflow floor %s (%s), but the workflow at tag %s does not define the analyzer inputs (analyzer: input key)\n' "$release_tag" "$floor" "$floor_name" "$floor"
+    exit 1
+  fi
+  printf 'release tag %s is above workflow floor %s (%s); floor tag exists and contains %s\n' "$release_tag" "$floor" "$floor_name" "$workflow_path"
+done
+
+exit 0

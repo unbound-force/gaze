@@ -50,8 +50,10 @@ type Options struct {
 	// taking precedence over the build-time Version. The zero value
 	// (empty) means Version is used. When CI scaffolding is
 	// requested, the resolved value must be a gaze release tag >=
-	// minWorkflowTag (see resolveGazeVersion); without CI it is
-	// ignored.
+	// the CI variant's floor — minWorkflowTag for Go projects,
+	// minAnalyzerWorkflowTag for Node/Python projects (see
+	// minWorkflowTagForVariant and resolveGazeVersion); without CI
+	// it is ignored.
 	GazeVersion string
 
 	// Stdout is the writer for summary output.
@@ -234,12 +236,41 @@ func applyDefaults(opts *Options) error {
 }
 
 // minWorkflowTag is the minimum gaze release tag accepted when
-// validating the CI scaffolding version pin: the first release tag
-// containing the reusable AI-report workflow
-// (.github/workflows/reusable_gaze_ai_report.yml). Release tags are
-// immutable, so the floor never moves — older tags cannot gain the
-// file.
+// validating the CI scaffolding version pin for the Go variant: the
+// first release tag containing the reusable AI-report workflow
+// (.github/workflows/reusable_gaze_ai_report.yml). Each floor is
+// immutable per variant — release tags cannot gain files or inputs
+// retroactively — but variants carry different floors (see
+// minAnalyzerWorkflowTag), and a future analyzer-input addition may
+// raise the analyzer floor.
 const minWorkflowTag = "v2.3.0"
+
+// minAnalyzerWorkflowTag is the minimum gaze release tag accepted
+// when validating the CI scaffolding version pin for the Node and
+// Python variants (see minWorkflowTagForVariant): the first release
+// tag whose reusable AI-report workflow defines the analyzer inputs
+// (analyzer, packages, setup, node-version, python-version) those
+// templates pass. Like every floor it is immutable per variant —
+// release tags cannot gain inputs retroactively — but a future
+// analyzer-input addition may raise it.
+const minAnalyzerWorkflowTag = "v2.7.0"
+
+// minWorkflowTagForVariant returns the floor the given CI variant's
+// version pin is validated against: minAnalyzerWorkflowTag for
+// ciVariantNode and ciVariantPython, whose templates pass
+// reusable-workflow analyzer inputs, and minWorkflowTag otherwise
+// (the Go variant, plus marker-less directories that detect as Go).
+// The floors stay named const declarations — never inlined here —
+// so the release gate (validate-workflow-floor.sh) can grep every
+// declaration from this file as its single source of truth.
+func minWorkflowTagForVariant(variant ciVariant) string {
+	switch variant {
+	case ciVariantNode, ciVariantPython:
+		return minAnalyzerWorkflowTag
+	default:
+		return minWorkflowTag
+	}
+}
 
 // strictReleaseTagPattern is the strict-form gate layered on top of
 // semver.IsValid: a full vMAJOR.MINOR.PATCH with an optional
@@ -260,51 +291,95 @@ var strictReleaseTagPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]
 
 // resolveGazeVersion resolves the gaze release tag for CI
 // scaffolding — the GazeVersion override when set, otherwise the
-// build-time Version — and validates it against minWorkflowTag. It
-// is a pure function of opts (no filesystem access) so the
-// version-resolution matrix can exercise it as a table-driven test.
+// build-time Version — and validates it against the given variant's
+// floor (minWorkflowTagForVariant). It is a pure function of opts
+// and the variant (no filesystem access — the variant arrives
+// pre-detected) so the version-resolution matrix can exercise it as
+// a table-driven test.
 //
 // A version passes only when it clears all three layers: the strict
 // release-tag form above, semver.IsValid, and
-// semver.Compare(v, minWorkflowTag) >= 0. The floor is inclusive;
-// pre-releases of the floor itself (e.g. v2.3.0-rc1) sort below it
-// by semver precedence and are rejected, while pre-releases above
-// the floor (e.g. v2.4.0-rc1) are accepted. Any invalid, pre-floor,
-// dev, or empty resolution fails closed with an error naming the
-// floor and directing the user to install gaze from a release tag
-// or pass --gaze-version.
-func resolveGazeVersion(opts Options) (string, error) {
+// semver.Compare(v, floor) >= 0 for the variant's floor. The floor
+// is inclusive; pre-releases of the floor itself (e.g. v2.3.0-rc1)
+// sort below it by semver precedence and are rejected, while
+// pre-releases above the floor (e.g. v2.4.0-rc1) are accepted. Any
+// invalid, pre-floor, dev, or empty resolution fails closed with a
+// variant-aware error (versionPinError) naming the floor and
+// directing the user to install gaze from a release tag or pass
+// --gaze-version.
+func resolveGazeVersion(opts Options, variant ciVariant) (string, error) {
 	v := opts.Version
 	if opts.GazeVersion != "" {
 		v = opts.GazeVersion
 	}
+	floor := minWorkflowTagForVariant(variant)
 	if !strictReleaseTagPattern.MatchString(v) ||
 		!semver.IsValid(v) ||
-		semver.Compare(v, minWorkflowTag) < 0 {
-		return "", fmt.Errorf(
-			"gaze version %q cannot pin the CI workflow: the reusable AI-report workflow first ships in %s; "+
-				"install gaze from a release tag (>= %s) or pass --gaze-version",
-			v, minWorkflowTag, minWorkflowTag)
+		semver.Compare(v, floor) < 0 {
+		return "", versionPinError(v, variant, floor)
 	}
 	return v, nil
+}
+
+// versionPinError builds the fail-closed error for an unresolvable
+// CI version pin from the variant and the floor
+// minWorkflowTagForVariant selected for it, so the message cannot
+// drift from the selector: both wordings name the selected floor
+// itself — never a hardcoded release — and the analyzer floor
+// selects the analyzer-inputs wording naming the variant, while
+// every other floor keeps the Go wording byte-identical to the
+// single-floor era, pinning zero behavior change for Go
+// repositories (design D4).
+func versionPinError(v string, variant ciVariant, floor string) error {
+	if floor == minAnalyzerWorkflowTag {
+		return fmt.Errorf(
+			"gaze version %q cannot pin the %s CI workflow: its analyzer inputs first ship in %s; "+
+				"install gaze from a release tag (>= %s) or pass --gaze-version",
+			v, ciVariantLabel(variant), floor, floor)
+	}
+	return fmt.Errorf(
+		"gaze version %q cannot pin the CI workflow: the reusable AI-report workflow first ships in %s; "+
+			"install gaze from a release tag (>= %s) or pass --gaze-version",
+		v, floor, floor)
+}
+
+// ciVariantLabel returns the display name of the CI variant ("Node",
+// "Python") for the analyzer-floor error message, which names the
+// variant whose scaffold rejected the pin. A variant not listed here
+// falls back to its raw value, so a future variant added to
+// minWorkflowTagForVariant still names itself rather than silently
+// borrowing another variant's label.
+func ciVariantLabel(variant ciVariant) string {
+	switch variant {
+	case ciVariantNode:
+		return "Node"
+	case ciVariantPython:
+		return "Python"
+	default:
+		return string(variant)
+	}
 }
 
 // resolveCIPin resolves the gaze release tag that pins the generated
 // workflow's uses: reference (design D4): the Options.GazeVersion
 // override when set, else the build-time Options.Version, validated
-// by resolveGazeVersion against minWorkflowTag. It is explicitly
-// gated on opts.CI — plain init runs never validate the version, so
-// their behavior is unchanged by the CI feature. Run calls it before
-// the go.mod existence check so a failed --ci invocation writes
-// nothing, and the combined dev-build-without-go.mod case fails
-// closed on the version error rather than taking the missing-go.mod
-// skip path (design D6 check ordering). A plain run resolves to the
-// empty string, which completeCIContext ignores.
-func resolveCIPin(opts Options) (string, error) {
+// by resolveGazeVersion against the variant's floor (minWorkflowTag
+// for Go, minAnalyzerWorkflowTag for Node/Python; see
+// minWorkflowTagForVariant). The variant is Run's hoisted
+// detectCIWorkflowVariant result — the single detection site per run
+// (design D2). It is explicitly gated on opts.CI — plain init runs
+// never validate the version, so their behavior is unchanged by the
+// CI feature. Run calls it after variant detection but before the
+// go.mod existence check so a failed --ci invocation writes nothing
+// and prints nothing, and the combined dev-build-without-go.mod case
+// fails closed on the version error rather than taking the
+// missing-go.mod skip path (design D6 check ordering). A plain run
+// resolves to the empty string, which completeCIContext ignores.
+func resolveCIPin(opts Options, variant ciVariant) (string, error) {
 	if !opts.CI {
 		return "", nil
 	}
-	return resolveGazeVersion(opts)
+	return resolveGazeVersion(opts, variant)
 }
 
 // defaultGoVersion is the Go toolchain version substituted into the
@@ -464,11 +539,12 @@ func checkGoMod(opts Options) (path string, absent bool) {
 
 // detectCIVariant determines which CI workflow template to use for a
 // directory whose go.mod is already established to be absent (the
-// caller checks that first): package.json selects the Node variant,
-// pyproject.toml the Python variant, and when neither marker exists it
-// returns ciVariantGo, which the caller turns into the skip path.
-// Keeping go.mod precedence out of this helper avoids a branch only
-// tests could reach.
+// caller, detectCIWorkflowVariant, checks that first): package.json
+// selects the Node variant, pyproject.toml the Python variant, and
+// when neither marker exists it returns ciVariantGo, which the CI
+// context resolution turns into the skip path. Keeping go.mod
+// precedence out of this helper avoids a branch only tests could
+// reach.
 //
 // os.Stat's error is deliberately collapsed to a presence check: a
 // marker that exists but cannot be read (permission denied, transient
@@ -485,11 +561,34 @@ func detectCIVariant(opts Options) ciVariant {
 	return ciVariantGo
 }
 
+// detectCIWorkflowVariant reports which CI workflow template the run
+// will render: go.mod present → Go; otherwise package.json → Node,
+// pyproject.toml → Python, neither → Go. Run calls it ahead of
+// version validation (design D2) so the floor resolveGazeVersion
+// applies is variant-specific, which is why it is stat-only and
+// silent — no write and no output may precede a validation error.
+// The marker-less result (Go) preserves design D3's ordering: the
+// version is validated against the Go floor — the lowest — before
+// completeCIContext turns that variant into the CI-skip path. A
+// go.mod stat error other than fs.ErrNotExist is treated as
+// presence, matching checkGoMod, and the single detection result is
+// threaded through resolveCIPin and completeCIContext so the variant
+// is detected exactly once per run.
+func detectCIWorkflowVariant(opts Options) ciVariant {
+	if _, err := os.Stat(filepath.Join(opts.TargetDir, "go.mod")); errors.Is(err, fs.ErrNotExist) {
+		return detectCIVariant(opts)
+	}
+	return ciVariantGo
+}
+
 // completeCIContext resolves the remaining CI-scaffolding inputs
 // (designs D5 and D6), gated on opts.CI so plain init output is
 // unchanged; a plain run gets the zero ciContext, and the gazeVersion
-// pin resolved by resolveCIPin is dropped with it. For Go projects
-// (go.mod present), the workflow's Go version is read from its `go`
+// pin resolved by resolveCIPin is dropped with it. The variant
+// arrives pre-computed from Run's detectCIWorkflowVariant call (the
+// single detection site per run, design D2) — this function never
+// stats the project markers itself. For Go projects (go.mod
+// present), the workflow's Go version is read from its `go`
 // directive via readGoModVersion — validated before substitution,
 // never passed through verbatim — falling back to defaultGoVersion
 // with a warning when the directive is absent, unreadable, or outside
@@ -498,13 +597,12 @@ func detectCIVariant(opts Options) ciVariant {
 // version is set to its default. When no recognized marker exists, CI
 // scaffolding is skipped with a warning. The resolved context feeds the
 // workflow write path (task 1.4) and the next-steps section (task 1.5).
-func completeCIContext(opts Options, goModPath string, goModAbsent bool, gazeVersion string) ciContext {
+func completeCIContext(opts Options, goModPath string, goModAbsent bool, gazeVersion string, variant ciVariant) ciContext {
 	if !opts.CI {
 		return ciContext{}
 	}
 	ci := ciContext{gazeVersion: gazeVersion}
 	if goModAbsent {
-		variant := detectCIVariant(opts)
 		if variant == ciVariantNode {
 			ci.variant = ciVariantNode
 			ci.nodeVersion = defaultNodeVersion
@@ -780,10 +878,16 @@ func appendCIWorkflowResult(result *Result, opts Options, ci ciContext) error {
 //
 // If opts.CI is set, Run resolves the gaze version — the
 // Options.GazeVersion override when set, else the build-time
-// Options.Version — and validates it against minWorkflowTag before
-// touching the filesystem: an invalid, pre-floor, dev, or empty
-// version fails closed with an error and nothing is written. A
-// plain run (opts.CI false) skips version validation entirely.
+// Options.Version — and validates it against the variant's floor
+// (minWorkflowTag for Go, minAnalyzerWorkflowTag for Node/Python;
+// see minWorkflowTagForVariant) before any filesystem write: an
+// invalid, pre-floor, dev, or empty version fails closed with an
+// error, with nothing written and no output preceding it. The
+// variant is detected first, stat-only and silently
+// (detectCIWorkflowVariant), and that single detection result is
+// threaded through version validation and template selection —
+// never re-detected. A plain run (opts.CI false) skips version
+// validation entirely.
 //
 // The CI workflow's Go toolchain version is resolved from the
 // target's go.mod `go` directive via a minimal, validated line scan
@@ -817,13 +921,25 @@ func Run(opts Options) (*Result, error) {
 		return nil, err
 	}
 
+	// Detect the CI workflow variant (go.mod, else the package.json /
+	// pyproject.toml markers) ahead of version validation so the
+	// floor is variant-specific (design D2). Stat-only and silent —
+	// no write and no output may precede a validation error — and a
+	// plain statement, not a branch, so the dogfood GazeCRAPload
+	// gate is unaffected. The single detection result is threaded
+	// through resolveCIPin and completeCIContext; the markers are
+	// never re-detected.
+	variant := detectCIWorkflowVariant(opts)
+
 	// Resolve and validate the CI version pin (design D4) before any
-	// filesystem access, so a failed --ci invocation writes nothing
+	// filesystem write, so a failed --ci invocation writes nothing
 	// and the combined dev-build-without-go.mod case fails closed on
 	// the version error rather than the missing-go.mod skip (design
-	// D6 check ordering). Plain runs (CI=false) skip validation
-	// entirely.
-	gazeVersion, err := resolveCIPin(opts)
+	// D6 check ordering). checkGoMod — the first output-producing
+	// call — stays below, so no output precedes a validation error
+	// and the success path's output ordering is byte-identical.
+	// Plain runs (CI=false) skip validation entirely.
+	gazeVersion, err := resolveCIPin(opts, variant)
 	if err != nil {
 		return nil, err
 	}
@@ -832,8 +948,9 @@ func Run(opts Options) (*Result, error) {
 	goModPath, goModAbsent := checkGoMod(opts)
 
 	// Resolve the remaining CI-scaffolding inputs (designs D5 and
-	// D6), gated on opts.CI so plain init output is unchanged.
-	ci := completeCIContext(opts, goModPath, goModAbsent, gazeVersion)
+	// D6), gated on opts.CI so plain init output is unchanged; the
+	// variant arrives pre-computed from the detection above.
+	ci := completeCIContext(opts, goModPath, goModAbsent, gazeVersion, variant)
 
 	result := &Result{}
 	marker := versionMarker(opts.Version)

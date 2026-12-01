@@ -49,12 +49,14 @@ func ciWorkflowDiskPath(dir string) string {
 }
 
 // assertVersionGuidance fails the test when err's message does not
-// carry the fail-closed guidance: the floor value, the release-tag
-// remedy, and the --gaze-version escape hatch (task 3.1).
-func assertVersionGuidance(t *testing.T, err error) {
+// carry the fail-closed guidance: the floor value for the variant
+// under test, the release-tag remedy, and the --gaze-version escape
+// hatch (task 3.1; the variant-floors change parameterizes the
+// expected floor, design D6).
+func assertVersionGuidance(t *testing.T, err error, floor string) {
 	t.Helper()
 	msg := err.Error()
-	for _, want := range []string{"v2.3.0", "release tag", "--gaze-version"} {
+	for _, want := range []string{floor, "release tag", "--gaze-version"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("version error should mention %q, got: %s", want, msg)
 		}
@@ -62,48 +64,117 @@ func assertVersionGuidance(t *testing.T, err error) {
 }
 
 // TestResolveGazeVersion exercises the version-resolution matrix
-// (task 3.1, design D4) against the pure resolver: valid releases,
+// (task 3.1, design D4; variant column added by the variant-floors
+// change, design D6) against the pure resolver: valid releases,
 // the inclusive floor, pre-releases above and of the floor,
 // pre-floor releases, dev/empty/malformed strings, and override
-// precedence.
+// precedence. Every Go row keeps its inputs and expectations from
+// the single-floor era, pinning Go zero-behavior-change; the Node
+// and Python rows are mirror images covering the analyzer-floor
+// delta — the analyzer floor inclusive, a release between the two
+// floors rejected, a pre-release of the analyzer floor sorted
+// below it, and a pre-release above it accepted.
 func TestResolveGazeVersion(t *testing.T) {
 	tests := []struct {
 		name        string
 		opts        Options
+		variant     ciVariant
 		wantVersion string
 		wantErr     bool
 	}{
-		{name: "valid release", opts: Options{Version: "v2.4.0"}, wantVersion: "v2.4.0"},
-		{name: "floor is inclusive", opts: Options{Version: "v2.3.0"}, wantVersion: "v2.3.0"},
-		{name: "pre-release above floor", opts: Options{Version: "v2.4.0-rc1"}, wantVersion: "v2.4.0-rc1"},
-		{name: "pre-release of floor sorts below", opts: Options{Version: "v2.3.0-rc1"}, wantErr: true},
-		{name: "pre-floor release", opts: Options{Version: "v2.2.0"}, wantErr: true},
-		{name: "pre-floor patch release", opts: Options{Version: "v2.2.9"}, wantErr: true},
-		{name: "dev build", opts: Options{Version: "dev"}, wantErr: true},
-		{name: "empty version", opts: Options{Version: ""}, wantErr: true},
-		{name: "missing v prefix", opts: Options{Version: "2.3.0"}, wantErr: true},
-		{name: "doubled v prefix", opts: Options{Version: "vv2.3.0"}, wantErr: true},
-		{name: "partial version passes bare semver but not strict form", opts: Options{Version: "v2.3"}, wantErr: true},
-		{name: "build metadata rejected", opts: Options{Version: "v2.4.0+build.1"}, wantErr: true},
-		{name: "override takes precedence over dev build", opts: Options{Version: "dev", GazeVersion: "v2.5.0"}, wantVersion: "v2.5.0"},
-		{name: "invalid override fails even with valid build-time version", opts: Options{Version: "v9.9.9", GazeVersion: "banana"}, wantErr: true},
+		{name: "valid release", opts: Options{Version: "v2.4.0"}, variant: ciVariantGo, wantVersion: "v2.4.0"},
+		{name: "floor is inclusive", opts: Options{Version: "v2.3.0"}, variant: ciVariantGo, wantVersion: "v2.3.0"},
+		{name: "pre-release above floor", opts: Options{Version: "v2.4.0-rc1"}, variant: ciVariantGo, wantVersion: "v2.4.0-rc1"},
+		{name: "pre-release of floor sorts below", opts: Options{Version: "v2.3.0-rc1"}, variant: ciVariantGo, wantErr: true},
+		{name: "pre-floor release", opts: Options{Version: "v2.2.0"}, variant: ciVariantGo, wantErr: true},
+		{name: "pre-floor patch release", opts: Options{Version: "v2.2.9"}, variant: ciVariantGo, wantErr: true},
+		{name: "dev build", opts: Options{Version: "dev"}, variant: ciVariantGo, wantErr: true},
+		{name: "empty version", opts: Options{Version: ""}, variant: ciVariantGo, wantErr: true},
+		{name: "missing v prefix", opts: Options{Version: "2.3.0"}, variant: ciVariantGo, wantErr: true},
+		{name: "doubled v prefix", opts: Options{Version: "vv2.3.0"}, variant: ciVariantGo, wantErr: true},
+		{name: "partial version passes bare semver but not strict form", opts: Options{Version: "v2.3"}, variant: ciVariantGo, wantErr: true},
+		{name: "build metadata rejected", opts: Options{Version: "v2.4.0+build.1"}, variant: ciVariantGo, wantErr: true},
+		{name: "override takes precedence over dev build", opts: Options{Version: "dev", GazeVersion: "v2.5.0"}, variant: ciVariantGo, wantVersion: "v2.5.0"},
+		{name: "invalid override fails even with valid build-time version", opts: Options{Version: "v9.9.9", GazeVersion: "banana"}, variant: ciVariantGo, wantErr: true},
+
+		// Node and Python mirror the same four delta cases at the
+		// analyzer floor; only the variant label the error names
+		// differs, and TestResolveGazeVersion_VariantErrorMessages
+		// pins those labels exactly.
+		{name: "node analyzer floor is inclusive", opts: Options{Version: "v2.7.0"}, variant: ciVariantNode, wantVersion: "v2.7.0"},
+		{name: "node release between floors rejected", opts: Options{Version: "v2.6.0"}, variant: ciVariantNode, wantErr: true},
+		{name: "node pre-release of analyzer floor sorts below", opts: Options{Version: "v2.7.0-rc1"}, variant: ciVariantNode, wantErr: true},
+		{name: "node pre-release above analyzer floor", opts: Options{Version: "v2.8.0-rc1"}, variant: ciVariantNode, wantVersion: "v2.8.0-rc1"},
+		{name: "python analyzer floor is inclusive", opts: Options{Version: "v2.7.0"}, variant: ciVariantPython, wantVersion: "v2.7.0"},
+		{name: "python release between floors rejected", opts: Options{Version: "v2.6.0"}, variant: ciVariantPython, wantErr: true},
+		{name: "python pre-release of analyzer floor sorts below", opts: Options{Version: "v2.7.0-rc1"}, variant: ciVariantPython, wantErr: true},
+		{name: "python pre-release above analyzer floor", opts: Options{Version: "v2.8.0-rc1"}, variant: ciVariantPython, wantVersion: "v2.8.0-rc1"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveGazeVersion(tt.opts)
+			got, err := resolveGazeVersion(tt.opts, tt.variant)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("resolveGazeVersion(%+v) = %q, want error", tt.opts, got)
+					t.Fatalf("resolveGazeVersion(%+v, %s) = %q, want error", tt.opts, tt.variant, got)
 				}
-				assertVersionGuidance(t, err)
+				assertVersionGuidance(t, err, minWorkflowTagForVariant(tt.variant))
 				return
 			}
 			if err != nil {
-				t.Fatalf("resolveGazeVersion(%+v) returned error: %v", tt.opts, err)
+				t.Fatalf("resolveGazeVersion(%+v, %s) returned error: %v", tt.opts, tt.variant, err)
 			}
 			if got != tt.wantVersion {
-				t.Errorf("resolveGazeVersion(%+v) = %q, want %q", tt.opts, got, tt.wantVersion)
+				t.Errorf("resolveGazeVersion(%+v, %s) = %q, want %q", tt.opts, tt.variant, got, tt.wantVersion)
+			}
+		})
+	}
+}
+
+// TestResolveGazeVersion_VariantErrorMessages pins the exact
+// fail-closed error text per variant (task 1.3, design D4): the Go
+// message stays byte-identical to the single-floor era — pinning
+// zero behavior change for Go repositories — while Node and Python
+// share the analyzer wording naming the variant and its analyzer
+// floor. The expected strings embed the floor releases literally on
+// purpose: a floor change is a deliberate contract change that must
+// touch this test (and TestCIWorkflowTemplate_AntiDrift), never
+// drift through it.
+func TestResolveGazeVersion_VariantErrorMessages(t *testing.T) {
+	tests := []struct {
+		name    string
+		opts    Options
+		variant ciVariant
+		want    string
+	}{
+		{
+			name:    "go message is byte-identical to the single-floor era",
+			opts:    Options{Version: "v2.2.0"},
+			variant: ciVariantGo,
+			want:    `gaze version "v2.2.0" cannot pin the CI workflow: the reusable AI-report workflow first ships in v2.3.0; install gaze from a release tag (>= v2.3.0) or pass --gaze-version`,
+		},
+		{
+			name:    "node message names the variant and the analyzer floor",
+			opts:    Options{Version: "v2.6.0"},
+			variant: ciVariantNode,
+			want:    `gaze version "v2.6.0" cannot pin the Node CI workflow: its analyzer inputs first ship in v2.7.0; install gaze from a release tag (>= v2.7.0) or pass --gaze-version`,
+		},
+		{
+			name:    "python message names the variant and the analyzer floor",
+			opts:    Options{Version: "v2.6.0"},
+			variant: ciVariantPython,
+			want:    `gaze version "v2.6.0" cannot pin the Python CI workflow: its analyzer inputs first ship in v2.7.0; install gaze from a release tag (>= v2.7.0) or pass --gaze-version`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := resolveGazeVersion(tt.opts, tt.variant)
+			if err == nil {
+				t.Fatalf("resolveGazeVersion(%+v, %s) succeeded, want fail-closed error", tt.opts, tt.variant)
+			}
+			if msg := err.Error(); msg != tt.want {
+				t.Errorf("error message mismatch:\ngot:  %s\nwant: %s", msg, tt.want)
 			}
 		})
 	}
@@ -303,9 +374,10 @@ func TestRenderCIWorkflowTemplate_YAMLStructure(t *testing.T) {
 }
 
 // TestCIWorkflowTemplate_AntiDrift pins the template's reusable-
-// workflow reference and the floor constant to literals (task 3.2):
-// a workflow rename or floor change cannot silently diverge from
-// the scaffolding contract without failing this test.
+// workflow reference and both floor constants to literals (task
+// 3.2; the analyzer floor pin is task 2.2, design D6): a workflow
+// rename or floor change cannot silently diverge from the
+// scaffolding contract without failing this test.
 func TestCIWorkflowTemplate_AntiDrift(t *testing.T) {
 	template, err := assets.ReadFile(ciWorkflowTemplatePath)
 	if err != nil {
@@ -318,11 +390,19 @@ func TestCIWorkflowTemplate_AntiDrift(t *testing.T) {
 		t.Errorf("template uses: reference = want %q — a reusable-workflow rename must update the template and golden file", wantUses)
 	}
 
-	// The floor must stay pinned to the first release tag containing
-	// the reusable workflow; changing it is a deliberate contract
-	// change that must touch this test.
+	// The Go floor must stay pinned to the first release tag
+	// containing the reusable workflow; changing it is a deliberate
+	// contract change that must touch this test.
 	if minWorkflowTag != "v2.3.0" {
 		t.Errorf("minWorkflowTag = %q, want \"v2.3.0\" (first release containing the reusable workflow)", minWorkflowTag)
+	}
+
+	// The analyzer floor must stay pinned to the first release tag
+	// whose reusable workflow defines the analyzer inputs the Node
+	// and Python templates pass; changing it is a deliberate
+	// contract change that must touch this test.
+	if minAnalyzerWorkflowTag != "v2.7.0" {
+		t.Errorf("minAnalyzerWorkflowTag = %q, want \"v2.7.0\" (first release whose workflow defines the analyzer inputs)", minAnalyzerWorkflowTag)
 	}
 }
 
@@ -504,25 +584,43 @@ func TestRun_CI_MissingGoMod_SkipsCI(t *testing.T) {
 // TestRun_CI_DevBuildFailsClosed verifies failed version validation
 // writes nothing at all (task 3.4, design D4): the version check
 // runs before the .opencode/ asset walk and before the go.mod
-// check, so even the combined dev-build-without-go.mod case fails
-// on the version error with no skip warning.
+// check, so every dev-build case — go.mod, marker-less, or a
+// Node/Python marker — fails on the version error with no skip
+// warning. The variant-floors change extends the matrix to Node
+// and Python directories (task 2.3, design D6): a dev build there
+// fails on the analyzer floor, while the marker-less case still
+// validates against the Go floor — the lowest — before the
+// CI-skip path is reachable (design D3).
 func TestRun_CI_DevBuildFailsClosed(t *testing.T) {
 	tests := []struct {
 		name        string
-		goMod       bool
+		marker      string // project marker planted in the target dir; "" = marker-less
 		version     string
 		gazeVersion string
+		wantFloor   string // floor the detected variant's error must name
 	}{
-		{name: "dev build with go.mod", goMod: true, version: "dev"},
-		{name: "dev build without go.mod", goMod: false, version: "dev"},
-		{name: "invalid override", goMod: true, version: "v2.4.0", gazeVersion: "banana"},
+		{name: "dev build with go.mod", marker: "go.mod", version: "dev", wantFloor: minWorkflowTag},
+		{name: "dev build in a marker-less directory", marker: "", version: "dev", wantFloor: minWorkflowTag},
+		{name: "dev build in a node project", marker: "package.json", version: "dev", wantFloor: minAnalyzerWorkflowTag},
+		{name: "dev build in a python project", marker: "pyproject.toml", version: "dev", wantFloor: minAnalyzerWorkflowTag},
+		{name: "invalid override", marker: "go.mod", version: "v2.4.0", gazeVersion: "banana", wantFloor: minWorkflowTag},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if tt.goMod {
+			switch tt.marker {
+			case "":
+				// Marker-less: none of go.mod, package.json, or
+				// pyproject.toml — detects as the Go variant (design D3).
+			case "go.mod":
 				writeGoMod(t, dir, "go 1.24")
+			case "package.json", "pyproject.toml":
+				if err := os.WriteFile(filepath.Join(dir, tt.marker), []byte("{}\n"), 0o644); err != nil {
+					t.Fatalf("creating %s: %v", tt.marker, err)
+				}
+			default:
+				t.Fatalf("unknown marker %q in test table", tt.marker)
 			}
 
 			var buf bytes.Buffer
@@ -539,17 +637,203 @@ func TestRun_CI_DevBuildFailsClosed(t *testing.T) {
 			if result != nil {
 				t.Errorf("Run() returned a result alongside the error: %+v", result)
 			}
-			assertVersionGuidance(t, err)
+			// The error names the floor of the variant the planted
+			// marker detected: the analyzer floor for Node and
+			// Python projects, the Go floor for go.mod and
+			// marker-less directories.
+			assertVersionGuidance(t, err, tt.wantFloor)
 
 			// Fail-closed before the walk: nothing written, and the
-			// go.mod skip path was never taken (no skip warning).
+			// CI-skip path was never taken (no skip warning).
 			for _, written := range []string{".opencode", ".github"} {
 				if _, err := os.Stat(filepath.Join(dir, written)); !os.IsNotExist(err) {
 					t.Errorf("fail-closed run wrote %s", written)
 				}
 			}
-			if output := buf.String(); output != "" {
+			output := buf.String()
+			if output != "" {
 				t.Errorf("fail-closed run printed output before failing, got:\n%s", output)
+			}
+
+			// Design D3: the marker-less case's competing behavior is
+			// the CI-skip path, so pin explicitly — beyond the
+			// empty-output check above — that its warning never
+			// printed: the run failed on the Go-floor version error
+			// before the skip path was reachable.
+			if tt.marker == "" && strings.Contains(output, "Warning: skipping CI scaffolding") {
+				t.Errorf("marker-less dev build took the CI-skip path instead of the version error, got:\n%s", output)
+			}
+		})
+	}
+}
+
+// TestRun_CI_AnalyzerFloor exercises the analyzer floor end to end
+// through Run (task 2.4, design D6): a --gaze-version override below
+// the analyzer floor — v2.6.0, between the two floors — fails closed
+// in Node and Python directories (the error names the variant and the
+// v2.7.0 floor, nothing is written, and no output precedes the error),
+// the same override still succeeds in a Go directory (the asymmetry
+// pin: the Go floor did not move), and at-floor overrides (v2.7.0)
+// write each analyzer variant's workflow. The Python rows mirror the
+// Node rows through the pyproject.toml marker so the spec's distinct
+// Python scenarios carry end-to-end coverage, not only pure-function
+// matrix rows (spec review finding 8).
+func TestRun_CI_AnalyzerFloor(t *testing.T) {
+	// writeMarker plants a non-Go project marker with minimal
+	// realistic content; variant detection is stat-only, so the
+	// content never reaches the scaffold.
+	writeMarker := func(t *testing.T, dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("creating %s: %v", name, err)
+		}
+	}
+
+	tests := []struct {
+		name        string
+		marker      string   // project marker planted in the target dir
+		gazeVersion string   // --gaze-version override under test
+		wantErr     bool     // true selects the fail-closed assertions
+		wantLabel   string   // variant phrase the fail-closed error must name
+		wantIn      []string // substrings the written workflow must contain
+		wantOut     []string // substrings the written workflow must not contain
+	}{
+		{
+			name:        "node override below the analyzer floor fails closed",
+			marker:      "package.json",
+			gazeVersion: "v2.6.0",
+			wantErr:     true,
+			wantLabel:   "Node CI workflow",
+		},
+		{
+			name:        "python override below the analyzer floor fails closed",
+			marker:      "pyproject.toml",
+			gazeVersion: "v2.6.0",
+			wantErr:     true,
+			wantLabel:   "Python CI workflow",
+		},
+		{
+			name:        "node override at the analyzer floor writes the node workflow",
+			marker:      "package.json",
+			gazeVersion: "v2.7.0",
+			wantIn: []string{
+				"reusable_gaze_ai_report.yml@v2.7.0",
+				"gaze-version: v2.7.0",
+				"analyzer: gaze-analyzer-typescript",
+				`node-version: "24"`,
+			},
+			wantOut: []string{"actions/setup-go"},
+		},
+		{
+			name:        "python override at the analyzer floor writes the python workflow",
+			marker:      "pyproject.toml",
+			gazeVersion: "v2.7.0",
+			wantIn: []string{
+				"reusable_gaze_ai_report.yml@v2.7.0",
+				"gaze-version: v2.7.0",
+				"analyzer: gaze-analyzer-python",
+				`python-version: "3.12"`,
+			},
+			wantOut: []string{"actions/setup-go", "gaze-analyzer-typescript"},
+		},
+		{
+			// The asymmetry pin: the same between-floors override the
+			// Node and Python rows above reject still succeeds here,
+			// because the Go floor remains v2.3.0 — the Go template
+			// passes no analyzer inputs.
+			name:        "go override between the floors still succeeds",
+			marker:      "go.mod",
+			gazeVersion: "v2.6.0",
+			wantIn: []string{
+				"reusable_gaze_ai_report.yml@v2.6.0",
+				"gaze-version: v2.6.0",
+				"actions/setup-go",
+				`go-version: "1.24"`,
+			},
+			wantOut: []string{"analyzer:"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			switch tt.marker {
+			case "go.mod":
+				writeGoMod(t, dir, "go 1.24")
+			case "package.json":
+				writeMarker(t, dir, tt.marker, "{\"name\":\"demo\"}\n")
+			case "pyproject.toml":
+				writeMarker(t, dir, tt.marker, "[project]\nname = \"demo\"\n")
+			default:
+				t.Fatalf("unknown marker %q in test table", tt.marker)
+			}
+
+			// The dev build-time version makes the override the pin's
+			// only source: every accepted pin asserted below can only
+			// have come from GazeVersion, never from Version.
+			var buf bytes.Buffer
+			result, err := Run(Options{
+				TargetDir:   dir,
+				Version:     "dev",
+				GazeVersion: tt.gazeVersion,
+				CI:          true,
+				Stdout:      &buf,
+			})
+
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("Run() with --gaze-version %s in a %s directory succeeded, want fail-closed analyzer-floor error (result: %+v)",
+						tt.gazeVersion, tt.marker, result)
+				}
+				if result != nil {
+					t.Errorf("Run() returned a result alongside the error: %+v", result)
+				}
+				// The planted marker picked the variant, so the error
+				// must name it (marker → detectCIWorkflowVariant →
+				// versionPinError) and carry the analyzer floor with
+				// both remedies.
+				msg := err.Error()
+				if !strings.Contains(msg, tt.wantLabel) {
+					t.Errorf("analyzer-floor error should name %q, got: %s", tt.wantLabel, msg)
+				}
+				assertVersionGuidance(t, err, minAnalyzerWorkflowTag)
+				// Fail-closed before the walk and the CI write path:
+				// neither .opencode/ nor .github/ may exist.
+				for _, written := range []string{".opencode", ".github"} {
+					if _, statErr := os.Stat(filepath.Join(dir, written)); !os.IsNotExist(statErr) {
+						t.Errorf("fail-closed run wrote %s", written)
+					}
+				}
+				if output := buf.String(); output != "" {
+					t.Errorf("fail-closed run printed output before failing, got:\n%s", output)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Run() returned error: %v", err)
+			}
+			if len(result.Created) != 10 {
+				t.Fatalf("expected 10 created files (9 .opencode/ + workflow), got %d: %v", len(result.Created), result.Created)
+			}
+			if !containsString(result.Created, ciWorkflowPath) {
+				t.Errorf("expected %s in Created, got: %v", ciWorkflowPath, result.Created)
+			}
+
+			content, err := os.ReadFile(ciWorkflowDiskPath(dir))
+			if err != nil {
+				t.Fatalf("reading generated workflow: %v", err)
+			}
+			s := string(content)
+			for _, want := range tt.wantIn {
+				if !strings.Contains(s, want) {
+					t.Errorf("%s workflow missing %q:\n%s", tt.marker, want, s)
+				}
+			}
+			for _, banned := range tt.wantOut {
+				if strings.Contains(s, banned) {
+					t.Errorf("%s workflow must not contain %q:\n%s", tt.marker, banned, s)
+				}
 			}
 		})
 	}
@@ -1217,7 +1501,7 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 		writeMarker(t, dir, "package.json", "{\"name\":\"demo\"}\n")
 
 		var buf bytes.Buffer
-		result, err := Run(Options{TargetDir: dir, Version: "v2.4.0", CI: true, Stdout: &buf})
+		result, err := Run(Options{TargetDir: dir, Version: "v2.7.0", CI: true, Stdout: &buf})
 		if err != nil {
 			t.Fatalf("Run() returned error: %v", err)
 		}
@@ -1239,7 +1523,7 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 			"node-version: \"24\"",
 			"setup: npm ci && npm run build && npm link",
 			"cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
-			"reusable_gaze_ai_report.yml@v2.4.0",
+			"reusable_gaze_ai_report.yml@v2.7.0",
 		} {
 			if !strings.Contains(s, want) {
 				t.Errorf("node workflow missing %q:\n%s", want, s)
@@ -1263,7 +1547,7 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 		writeMarker(t, dir, "pyproject.toml", "[project]\nname = \"demo\"\n")
 
 		var buf bytes.Buffer
-		result, err := Run(Options{TargetDir: dir, Version: "v2.4.0", CI: true, Stdout: &buf})
+		result, err := Run(Options{TargetDir: dir, Version: "v2.7.0", CI: true, Stdout: &buf})
 		if err != nil {
 			t.Fatalf("Run() returned error: %v", err)
 		}
