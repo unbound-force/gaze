@@ -54,16 +54,16 @@
 
 ## 4. Docs and website (design D6)
 
-- [ ] 4.1 Update the Node bullet in `docs/guides/ci-integration.md`
+- [x] 4.1 Update the Node bullet in `docs/guides/ci-integration.md`
   (scaffolded-install section) to name the staging root: coverage is
   staged under `$RUNNER_TEMP` (outside the workspace, outside hidden
   paths) before upload, preserving the `coverage/` prefix in the
   artifact. Add a one-line remediation note for consumers scaffolded
   on the broken v2.7.0 staging (regenerate with
   `gaze init --ci --force` or hand-apply the staging change).
-- [ ] 4.2 Update the Node bullet in `docs/reference/cli/init.md` the
+- [x] 4.2 Update the Node bullet in `docs/reference/cli/init.md` the
   same way (staged under `$RUNNER_TEMP`, not just "staged").
-- [ ] 4.3 Create the website documentation issue in
+- [x] 4.3 Create the website documentation issue in
   `unbound-force/website` (Website Documentation Gate — user-facing
   scaffold output changed): `gh issue create --repo unbound-force/website
   --title "docs: gaze init --ci Node workflow stages coverage under
