@@ -50,12 +50,17 @@ jobs:
       - name: Test with coverage
         run: npm test -- --coverage
 
-      # Stage the coverage directory inside a staging root before
+      # Stage the coverage directory into a staging root before
       # upload: actions/upload-artifact strips the least-common-ancestor
       # directory of the upload path, so uploading `coverage` directly
       # would put coverage-final.json at the artifact root. Staging
       # preserves the coverage/ prefix so the analyzer finds its files
-      # at the conventional workspace path after download.
+      # at the conventional path after download. The staging root lives
+      # under $RUNNER_TEMP, outside the workspace and outside any
+      # hidden path: upload-artifact v4.4.0+ excludes dot-prefixed
+      # paths by default (the original .gaze-artifact root in the
+      # workspace uploaded nothing — issue #446), and $RUNNER_TEMP
+      # keeps transient state out of the checkout.
       - name: Stage coverage for upload
         run: mkdir -p "$RUNNER_TEMP/gaze-artifact" && cp -r coverage "$RUNNER_TEMP/gaze-artifact/"
 
@@ -65,11 +70,11 @@ jobs:
           name: coverage-out
           path: ${{ runner.temp }}/gaze-artifact
           # The staging step above guards a missing coverage/ dir, but
-          # mkdir -p still creates .gaze-artifact when coverage/ exists
-          # yet is empty, so the upload itself must fail loudly too —
-          # the default `warn` would defer the failure to the report
-          # job's download step, where the error no longer names the
-          # cause.
+          # mkdir -p still creates $RUNNER_TEMP/gaze-artifact when
+          # coverage/ exists yet is empty, so the upload itself must
+          # fail loudly too — the default `warn` would defer the
+          # failure to the report job's download step, where the error
+          # no longer names the cause.
           if-no-files-found: error
 
   gaze-ai-report:
