@@ -281,6 +281,136 @@ func TestWriteGapsSection_WithoutHint(t *testing.T) {
 	})
 }
 
+// TestWriteGapsSection_OwnerPrefix pins design D3's text rule (task 3.2;
+// the writeGapsSection half of task 4.3(b)): gap lines carry a bracketed
+// owning-function prefix when per-gap attribution is present, and render
+// the pre-attribution format when attribution is absent, zero-valued, or
+// shorter than Gaps.
+func TestWriteGapsSection_OwnerPrefix(t *testing.T) {
+	s := newQualityStyles()
+
+	t.Run("owner_prefix_present", func(t *testing.T) {
+		var buf bytes.Buffer
+		cc := taxonomy.ContractCoverage{
+			Gaps: []taxonomy.SideEffect{
+				{Type: "ReturnValue", Description: "returns int", Location: "foo.go:10"},
+				{Type: "ErrorReturn", Description: "returns error", Location: "bar.go:20"},
+			},
+			GapTargets: []taxonomy.FunctionTarget{
+				{Package: "example.com/pkg", Function: "classifyExpectChain"},
+				{Package: "example.com/pkg", Function: "Save", Receiver: "*Store"},
+			},
+		}
+		writeGapsSection(&buf, cc, s)
+		out := buf.String()
+		if want := "      - [classifyExpectChain] ReturnValue: returns int (foo.go:10)\n"; !strings.Contains(out, want) {
+			t.Errorf("attributed gap must carry its owner prefix: missing %q in %q", want, out)
+		}
+		if want := "      - [(*Store).Save] ErrorReturn: returns error (bar.go:20)\n"; !strings.Contains(out, want) {
+			t.Errorf("receiver-qualified owner must render its receiver: missing %q in %q", want, out)
+		}
+	})
+
+	t.Run("nil_gap_targets_renders_unchanged", func(t *testing.T) {
+		// The Go-native shape: GapTargets stays nil, so the gap line must
+		// be byte-identical to the pre-attribution format.
+		var buf bytes.Buffer
+		cc := taxonomy.ContractCoverage{
+			Gaps: []taxonomy.SideEffect{
+				{Type: "ReturnValue", Description: "returns int", Location: "foo.go:10"},
+			},
+		}
+		writeGapsSection(&buf, cc, s)
+		out := buf.String()
+		if want := "      - ReturnValue: returns int (foo.go:10)\n"; !strings.Contains(out, want) {
+			t.Errorf("unattributed gap must render the pre-attribution format: missing %q in %q", want, out)
+		}
+	})
+
+	t.Run("zero_valued_and_short_gap_targets_fall_back", func(t *testing.T) {
+		var buf bytes.Buffer
+		cc := taxonomy.ContractCoverage{
+			Gaps: []taxonomy.SideEffect{
+				{Type: "ReturnValue", Description: "returns int", Location: "foo.go:10"},
+				{Type: "ErrorReturn", Description: "returns error", Location: "foo.go:11"},
+				{Type: "ReceiverMutation", Description: "mutates receiver", Location: "foo.go:12"},
+			},
+			// Deliberately shorter than Gaps and carrying a zero-valued
+			// entry: indices 1-2 exercise every fallback guard.
+			GapTargets: []taxonomy.FunctionTarget{
+				{Package: "example.com/pkg", Function: "owner"},
+				{},
+			},
+		}
+		writeGapsSection(&buf, cc, s)
+		out := buf.String()
+		if want := "      - [owner] ReturnValue: returns int (foo.go:10)\n"; !strings.Contains(out, want) {
+			t.Errorf("attributed gap must carry its owner prefix: missing %q in %q", want, out)
+		}
+		if want := "      - ErrorReturn: returns error (foo.go:11)\n"; !strings.Contains(out, want) {
+			t.Errorf("zero-valued owner must render without prefix: missing %q in %q", want, out)
+		}
+		if want := "      - ReceiverMutation: mutates receiver (foo.go:12)\n"; !strings.Contains(out, want) {
+			t.Errorf("gap past the GapTargets slice must render without prefix: missing %q in %q", want, out)
+		}
+	})
+}
+
+// TestWriteGapsSection_ExactBytes pins task 4.3(b) (design D3/D5;
+// QEX-FR-002's "Text and HTML gap rows name the owning function" and
+// "Go-native gap rows fall back to the report target" scenarios): the
+// entire gaps-section output is byte-compared — attribution present
+// renders the bracketed owning-function prefix on every gap line, and
+// attribution absent renders the section byte-identical to the
+// pre-attribution format. Where TestWriteGapsSection_OwnerPrefix above
+// probes individual lines, this test compares the full section bytes,
+// so an extra line, a missing line, or a changed separator fails. The
+// styled header is computed through the same muted style the section
+// uses, so the comparison holds under any detected color profile.
+func TestWriteGapsSection_ExactBytes(t *testing.T) {
+	s := newQualityStyles()
+	header := s.muted.Render("    Gaps (untested contractual effects):") + "\n"
+
+	attributionGaps := func() []taxonomy.SideEffect {
+		return []taxonomy.SideEffect{
+			{Type: "ReturnValue", Description: "returns int", Location: "foo.go:10"},
+			{Type: "ErrorReturn", Description: "returns error", Location: "bar.go:20"},
+		}
+	}
+
+	t.Run("attribution_present_exact_bytes", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeGapsSection(&buf, taxonomy.ContractCoverage{
+			Gaps: attributionGaps(),
+			GapTargets: []taxonomy.FunctionTarget{
+				{Package: "example.com/pkg", Function: "classifyExpectChain"},
+				{Package: "example.com/pkg", Function: "Save", Receiver: "*Store"},
+			},
+		}, s)
+		want := header +
+			"      - [classifyExpectChain] ReturnValue: returns int (foo.go:10)\n" +
+			"      - [(*Store).Save] ErrorReturn: returns error (bar.go:20)\n"
+		if got := buf.String(); got != want {
+			t.Errorf("writeGapsSection() =\n%q\nwant:\n%q", got, want)
+		}
+	})
+
+	t.Run("attribution_absent_exact_bytes", func(t *testing.T) {
+		// The Go-native shape: GapTargets stays nil, so the whole
+		// section must be byte-identical to the pre-attribution format.
+		var buf bytes.Buffer
+		writeGapsSection(&buf, taxonomy.ContractCoverage{
+			Gaps: attributionGaps(),
+		}, s)
+		want := header +
+			"      - ReturnValue: returns int (foo.go:10)\n" +
+			"      - ErrorReturn: returns error (bar.go:20)\n"
+		if got := buf.String(); got != want {
+			t.Errorf("writeGapsSection() =\n%q\nwant:\n%q", got, want)
+		}
+	})
+}
+
 // TestWriteDiscardedReturns_WithoutHint verifies that a discarded return
 // without a corresponding hint renders correctly (no hint line emitted).
 func TestWriteDiscardedReturns_WithoutHint(t *testing.T) {
@@ -502,5 +632,229 @@ func TestWriteText_MultiReportSeparator(t *testing.T) {
 	between := out[testAIdx:testBIdx]
 	if !strings.Contains(between, "\n\n") {
 		t.Errorf("expected blank line separator between reports, got %q", between)
+	}
+}
+
+// TestWriteText_GapRowsMalformedGapTargets pins task 4.6(a)+(b) end-to-end
+// through WriteText (design D3/D5; spec.md:116-126 "Malformed analyzer input
+// degrades deterministically" and spec.md:169-180 "Length-mismatched gap
+// targets fall back safely"): when GapTargets is not index-parallel to Gaps
+// — shorter, longer, or carrying a zero-valued entry — each gap line must
+// use a per-gap owner only where the gap index is within len(GapTargets)
+// and the entry's function name is non-empty, and every other gap must
+// render exactly the pre-attribution format (no owner prefix), without
+// panicking.
+//
+// The zero-valued mid-slice entry is the shape a defensive ownerByEffectID
+// miss leaves in the adapter join, and an entry with an empty function name
+// is the scenario's third malformed shape; both are unreachable through
+// BuildQualityFromMappings (the join is total by construction — see
+// TestBuildQualityFromMappings_DuplicateEffectIDFirstWins in
+// internal/adapter) but reach this renderer from truncated or hand-edited
+// persisted payloads, so the contract is pinned here directly. On the text
+// surface the report-level target label lives in the report header, which
+// must keep naming the report target.
+func TestWriteText_GapRowsMalformedGapTargets(t *testing.T) {
+	s := newQualityStyles()
+
+	base := taxonomy.QualityReport{
+		TestFunction: "TestMalformed",
+		TestLocation: "src/malformed_test.ts:5:1",
+		TargetFunction: taxonomy.FunctionTarget{
+			Package:  "example.com/pkg",
+			Function: "primary",
+			Location: "src/primary.ts:1:1",
+		},
+		ContractCoverage: taxonomy.ContractCoverage{
+			Percentage:       25,
+			CoveredCount:     1,
+			TotalContractual: 4,
+			Gaps: []taxonomy.SideEffect{
+				{Type: taxonomy.ReturnValue, Description: "gap zero", Location: "src/a.ts:1"},
+				{Type: taxonomy.ErrorReturn, Description: "gap one", Location: "src/b.ts:2"},
+				{Type: taxonomy.ReceiverMutation, Description: "gap two", Location: "src/c.ts:3"},
+			},
+		},
+	}
+
+	cases := []struct {
+		name       string
+		gapTargets []taxonomy.FunctionTarget
+		wantLines  []string
+	}{
+		{
+			// Truncated: gaps 1-2 render the pre-attribution format.
+			name:       "shorter_than_gaps",
+			gapTargets: []taxonomy.FunctionTarget{{Function: "ownerZero"}},
+			wantLines: []string{
+				"      - [ownerZero] ReturnValue: gap zero (src/a.ts:1)",
+				"      - ErrorReturn: gap one (src/b.ts:2)",
+				"      - ReceiverMutation: gap two (src/c.ts:3)",
+			},
+		},
+		{
+			// The adapter join-miss landing shape: entry 1 is zero-valued
+			// (empty function name), so gap one renders the pre-attribution
+			// format while its neighbors stay attributed.
+			name: "zero_valued_mid_slice",
+			gapTargets: []taxonomy.FunctionTarget{
+				{Function: "ownerZero"},
+				{},
+				{Function: "ownerTwo"},
+			},
+			wantLines: []string{
+				"      - [ownerZero] ReturnValue: gap zero (src/a.ts:1)",
+				"      - ErrorReturn: gap one (src/b.ts:2)",
+				"      - [ownerTwo] ReceiverMutation: gap two (src/c.ts:3)",
+			},
+		},
+		{
+			// Longer: all three gaps own their entries; the surplus entries
+			// are ignored, never read out of bounds.
+			name: "longer_than_gaps",
+			gapTargets: []taxonomy.FunctionTarget{
+				{Function: "ownerZero"},
+				{Function: "ownerOne"},
+				{Function: "ownerTwo"},
+				{Function: "ownerThree"},
+				{Function: "ownerFour"},
+			},
+			wantLines: []string{
+				"      - [ownerZero] ReturnValue: gap zero (src/a.ts:1)",
+				"      - [ownerOne] ErrorReturn: gap one (src/b.ts:2)",
+				"      - [ownerTwo] ReceiverMutation: gap two (src/c.ts:3)",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report := base
+			report.ContractCoverage.GapTargets = tc.gapTargets
+
+			var buf bytes.Buffer
+			if err := WriteText(&buf, []taxonomy.QualityReport{report}, nil); err != nil {
+				t.Fatalf("WriteText: %v", err)
+			}
+			out := buf.String()
+
+			// The exact contiguous gaps block: the styled header (computed
+			// through the same expression writeGapsSection uses, so the
+			// expectation holds under any lipgloss profile) followed by the
+			// plain gap lines. A test reaching this assertion already proves
+			// the malformed slice did not panic.
+			wantBlock := s.muted.Render("    Gaps (untested contractual effects):") + "\n"
+			for _, line := range tc.wantLines {
+				wantBlock += line + "\n"
+			}
+			if !strings.Contains(out, wantBlock) {
+				t.Errorf("malformed GapTargets must degrade per-gap to the pre-attribution format; missing gaps block:\n%s\ngot:\n%s",
+					wantBlock, out)
+			}
+
+			// The text surface's report-level label: the report header must
+			// still name the report target (writeReportHeader renders
+			// exactly this expression).
+			wantHeader := s.header.Render("=== TestMalformed -> primary ===") + "\n"
+			if !strings.Contains(out, wantHeader) {
+				t.Errorf("report header must still name the report-level target; missing %q in:\n%s", wantHeader, out)
+			}
+		})
+	}
+}
+
+// TestWriteText_GapOwnerEscapingMatchesTargetLabel pins task 4.6(c)
+// (design D3/D5; spec.md:140-152, "Analyzer-controlled owner strings are
+// escaped"): a hostile analyzer-supplied gap-owner name — carrying pipes, a
+// newline, and HTML-significant markup — must receive exactly the same
+// treatment as the report-level target label on the text surface. That
+// treatment is the identity transform (the text report escapes neither), so
+// both names must appear verbatim and no escaped variant may leak in.
+func TestWriteText_GapOwnerEscapingMatchesTargetLabel(t *testing.T) {
+	s := newQualityStyles()
+
+	// Covers the escaping-relevant character classes in one name: pipes, a
+	// newline, and HTML-significant markup.
+	const hostile = "Evil|Owner\n<script>alert(1)</script>"
+
+	base := taxonomy.QualityReport{
+		TestFunction: "TestHostileOwner",
+		TestLocation: "src/hostile_test.ts:9:1",
+		ContractCoverage: taxonomy.ContractCoverage{
+			Percentage:       0,
+			CoveredCount:     0,
+			TotalContractual: 1,
+			Gaps: []taxonomy.SideEffect{
+				{Type: taxonomy.ReturnValue, Description: "gap zero", Location: "src/a.ts:1"},
+			},
+		},
+	}
+
+	// Report A: the hostile name arrives as the gap OWNER, with a benign
+	// report-level target.
+	attributed := base
+	attributed.TargetFunction = taxonomy.FunctionTarget{
+		Package:  "example.com/pkg",
+		Function: "primary",
+		Location: "src/primary.ts:1:1",
+	}
+	attributed.ContractCoverage.GapTargets = []taxonomy.FunctionTarget{{Function: hostile}}
+
+	var bufA bytes.Buffer
+	if err := WriteText(&bufA, []taxonomy.QualityReport{attributed}, nil); err != nil {
+		t.Fatalf("WriteText (attributed owner): %v", err)
+	}
+	outA := bufA.String()
+
+	// The gap line embeds the owner verbatim — exact bytes of the identity
+	// transform this surface applies to label names.
+	wantGapLine := "      - [" + hostile + "] ReturnValue: gap zero (src/a.ts:1)\n"
+	if !strings.Contains(outA, wantGapLine) {
+		t.Errorf("hostile owner must render verbatim in the gap line (the text surface's label treatment); missing %q in:\n%s",
+			wantGapLine, outA)
+	}
+
+	// Report B: the same hostile name arrives as the report-level target —
+	// the pre-existing label path this scenario holds the owner to. The
+	// header must embed it through exactly the expression writeReportHeader
+	// uses, so the expectation holds under any lipgloss profile.
+	reportTarget := base
+	reportTarget.TargetFunction = taxonomy.FunctionTarget{
+		Package:  "example.com/pkg",
+		Function: hostile,
+		Location: "src/hostile.ts:1:1",
+	}
+	reportTarget.ContractCoverage.GapTargets = nil
+
+	var bufB bytes.Buffer
+	if err := WriteText(&bufB, []taxonomy.QualityReport{reportTarget}, nil); err != nil {
+		t.Fatalf("WriteText (report target): %v", err)
+	}
+	outB := bufB.String()
+
+	wantHeader := s.header.Render(fmt.Sprintf("=== %s -> %s ===", "TestHostileOwner", hostile)) + "\n"
+	if !strings.Contains(outB, wantHeader) {
+		t.Errorf("hostile report target must render verbatim in the report header (the identical label treatment); missing %q in:\n%s",
+			wantHeader, outB)
+	}
+
+	// The equality the scenario mandates: both label paths embed the
+	// identical raw bytes of the hostile name.
+	if !strings.Contains(outA, hostile) {
+		t.Errorf("attributed owner: output must embed the hostile name verbatim:\n%s", outA)
+	}
+	if !strings.Contains(outB, hostile) {
+		t.Errorf("report target: output must embed the hostile name verbatim:\n%s", outB)
+	}
+
+	// And neither output may carry an escaped variant — the text surface
+	// must not treat owner names differently from report-target names.
+	for _, escaped := range []string{"\\|", "&lt;", "&gt;", "\\<", "\\>"} {
+		if strings.Contains(outA, escaped) {
+			t.Errorf("attributed owner: text output must not escape owner names; found %q in:\n%s", escaped, outA)
+		}
+		if strings.Contains(outB, escaped) {
+			t.Errorf("report target: text output must not escape target names; found %q in:\n%s", escaped, outB)
+		}
 	}
 }

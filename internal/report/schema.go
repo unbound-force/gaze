@@ -314,6 +314,13 @@ const QualitySchema = `{
           ],
           "description": "Go code snippets suggesting how to assert on each gap. Parallel to gaps: len(gap_hints) == len(gaps). Omitted when there are no gaps."
         },
+        "gap_targets": {
+          "oneOf": [
+            { "type": "array", "items": { "$ref": "#/$defs/FunctionTarget" } },
+            { "type": "null" }
+          ],
+          "description": "Function that owns each gap, for test functions whose mappings reference more than one target. Index-parallel to gaps: len(gap_targets) == len(gaps) when populated. Populated only by the external-analyzer quality path; omitted on the Go-native path and when there are no gaps."
+        },
         "discarded_returns": {
           "oneOf": [
             { "type": "array", "items": { "$ref": "#/$defs/SideEffectRef" } },

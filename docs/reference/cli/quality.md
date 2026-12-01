@@ -62,6 +62,19 @@ The `--min-contract-coverage` and `--max-over-specification` thresholds are eval
 
 When SSA construction fails (degraded mode), CI thresholds are automatically skipped to avoid false-positive failures from zero-valued metrics. A warning is printed to stderr.
 
+## External Analyzer Mode
+
+When `--analyzer` or `--language` is set, quality reports are built from the external analyzer's `test_mapping` data. A test function's mappings can reference more than one target function, and each report unions the contractual effects of every mapped target, so a single test's gaps can belong to different functions. Gap rows name the function that owns each gap rather than the report's first mapped target:
+
+- Text: gap lines are prefixed with the owning function (e.g., `- [(*Store).Save] ReturnValue: ...`).
+- HTML: gap items are prefixed with the owning function.
+- JSON: `contract_coverage.gap_targets` carries the owning function for each gap, index-parallel to `gaps` (entry `i` identifies the function that owns `gaps[i]`; see [JSON Schemas](../json-schemas.md)).
+- `gaze report --format=markdown`: the coverage-gaps table's Target column names the owning function.
+
+When per-gap attribution is absent (the Go-native path never populates `gap_targets`, and a malformed or truncated `gap_targets` payload can lose it), gap rows fall back to the report-level target label.
+
+Quality output in this mode is deterministic across runs on identical input: identical analyzer responses produce byte-identical JSON, text, HTML, and `gaze report` markdown output. Gap order is canonical: gaps are grouped by owning target in (package, function) order, with each target's effects in analysis-result order (the order the analyzer reported them) within its group. Ties elsewhere (same-named tests in different files, equal contract-coverage percentages) break deterministically by test function, then test location.
+
 ## HTML Output
 
 Select `--format=html` to write a complete quality report as HTML. The report represents each resolved test-target pair and its package summary, including identities, contract coverage, over-specification, and assertion-detection confidence. When available, it also includes gaps and hints, discarded returns, remediation suggestions, ambiguous effects, unmapped assertions and their reasons, skipped-test diagnostics, lowest-coverage tests, and SSA degradation details.

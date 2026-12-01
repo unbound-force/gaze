@@ -1,0 +1,35 @@
+{
+  "reports": [
+    {
+      "test_function": "test_parse_and_save",
+      "test_location": "src/integration_test.ts",
+      "target_package": "store",
+      "target_function_name": "save",
+      "target_location": "src/store.ts:20",
+      "contract_coverage_percentage": 40,
+      "covered_count": 2,
+      "total_contractual": 5,
+      "over_specification_count": 1,
+      "over_specification_ratio": 0.3333333333333333,
+      "assertion_count": 3,
+      "assertion_detection_confidence": 66
+    }
+  ],
+  "summary": {
+    "total_tests": 1,
+    "average_contract_coverage": 40,
+    "total_over_specifications": 1,
+    "assertion_detection_confidence": 66,
+    "classification_counts": {
+      "contractual": 5,
+      "incidental": 1,
+      "ambiguous": 1
+    },
+    "worst_coverage_test_functions": [
+      "test_parse_and_save"
+    ],
+    "worst_coverage_percentages": [
+      40
+    ]
+  }
+}

@@ -838,6 +838,154 @@ func TestQualitySchema_ValidatesClassificationCounts(t *testing.T) {
 	})
 }
 
+// TestQualitySchema_ValidatesGapTargets verifies that quality JSON
+// carrying a gap_targets array in contract_coverage — the
+// external-analyzer shape, index-parallel to gaps — validates against
+// the QualitySchema, and that quality JSON omitting the field still
+// validates (QEX-FR-002, "Quality JSON with gap targets validates
+// against the schema" scenario). The omitted variant deliberately keeps
+// gaps and gap_hints present: that is the Go-native shape (the
+// Go-native pipeline populates Gaps and GapHints but never GapTargets),
+// and it pins that the schema does not couple gap_targets to gaps.
+func TestQualitySchema_ValidatesGapTargets(t *testing.T) {
+	sch, err := jsonschema.UnmarshalJSON(strings.NewReader(QualitySchema))
+	if err != nil {
+		t.Fatalf("failed to parse QualitySchema JSON: %v", err)
+	}
+	compiler := jsonschema.NewCompiler()
+	if err := compiler.AddResource("quality-schema.json", sch); err != nil {
+		t.Fatalf("failed to add quality schema resource: %v", err)
+	}
+	compiled, err := compiler.Compile("quality-schema.json")
+	if err != nil {
+		t.Fatalf("failed to compile QualitySchema: %v", err)
+	}
+
+	buildSample := func(withGapTargets bool) map[string]interface{} {
+		// A multi-target external-analyzer report: one test function
+		// whose mappings reference handlers.dispatch and store.save,
+		// with two unasserted contractual effects — one owned by each
+		// target — so gaps, gap_hints, and gap_targets are all
+		// index-parallel with two distinct owners.
+		contractCoverage := map[string]interface{}{
+			"percentage":        33.33,
+			"covered_count":     1,
+			"total_contractual": 3,
+			"gaps": []map[string]interface{}{
+				{
+					"id":          "se-gap-err",
+					"type":        "ErrorReturn",
+					"tier":        "P0",
+					"location":    "src/handlers.py:22",
+					"description": "returns a dispatch error",
+				},
+				{
+					"id":          "se-gap-write",
+					"type":        "DatabaseWrite",
+					"tier":        "P2",
+					"location":    "src/store.py:41",
+					"description": "persists the synced record",
+				},
+			},
+			"gap_hints": []string{
+				"err := dispatch(event); require_no_error(err)",
+				"assert last_saved() is not None",
+			},
+		}
+		if withGapTargets {
+			// Entry i names the function that owns gaps[i]
+			// (index-parallel: len(gap_targets) == len(gaps)).
+			contractCoverage["gap_targets"] = []map[string]interface{}{
+				{
+					"package":   "handlers",
+					"function":  "dispatch",
+					"signature": "def dispatch(event)",
+					"location":  "src/handlers.py:20",
+				},
+				{
+					"package":   "store",
+					"function":  "save",
+					"signature": "def save(record)",
+					"location":  "src/store.py:40",
+				},
+			}
+		}
+		return map[string]interface{}{
+			"quality_reports": []map[string]interface{}{
+				{
+					"test_function": "test_dispatch",
+					"test_location": "tests/test_handlers.py:5",
+					"target_function": map[string]interface{}{
+						"package":   "handlers",
+						"function":  "dispatch",
+						"signature": "def dispatch(event)",
+						"location":  "src/handlers.py:20",
+					},
+					"contract_coverage": contractCoverage,
+					"over_specification": map[string]interface{}{
+						"count": 0,
+						"ratio": 0.0,
+					},
+					"assertion_detection_confidence": 100,
+					"metadata": map[string]interface{}{
+						"gaze_version":     "0.1.0",
+						"language":         "python",
+						"language_version": "3.12",
+						"duration_ms":      5,
+					},
+				},
+			},
+			"quality_summary": map[string]interface{}{
+				"total_tests":                    1,
+				"average_contract_coverage":      33.33,
+				"total_over_specifications":      0,
+				"assertion_detection_confidence": 100,
+			},
+		}
+	}
+
+	t.Run("gap_targets present validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(true))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the present variant must actually carry the
+		// field, or the validation below would vacuously pass.
+		if !strings.Contains(string(sampleJSON), `"gap_targets"`) {
+			t.Fatalf("fixture wiring: sample JSON does not contain gap_targets")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("quality JSON with gap_targets does not conform to QualitySchema:\n%v", err)
+		}
+	})
+
+	t.Run("gap_targets omitted validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(false))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the Go-native variant must actually omit the
+		// field while still carrying gaps and gap_hints.
+		if strings.Contains(string(sampleJSON), `"gap_targets"`) {
+			t.Fatalf("fixture wiring: Go-native sample JSON must not contain gap_targets")
+		}
+		if !strings.Contains(string(sampleJSON), `"gaps"`) {
+			t.Fatalf("fixture wiring: Go-native sample JSON must still contain gaps")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("quality JSON without gap_targets (Go-native shape) does not conform to QualitySchema:\n%v", err)
+		}
+	})
+}
+
 // TestTierStyle_AllTiers verifies that TierStyle returns the correct
 // style for each tier string and the default for unknown tiers.
 // Lipgloss degrades to no-color in non-TTY mode, so we compare style

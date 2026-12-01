@@ -637,6 +637,262 @@ func TestCompactForAI_QualityHintsPreserved(t *testing.T) {
 	}
 }
 
+// TestCompactForAI_QualityGapTargetsCarried pins task 4.3(d) (design
+// D3/D5; QEX-FR-002's "Compact AI payload carries gap targets"
+// scenario): projectContractCoverage copies per-gap attribution into the
+// compact contract coverage as gap_targets — index-parallel to gaps,
+// riding alongside gap_hints — in both quality_reports and the summary's
+// worst_coverage_tests, and omits the key entirely when the source
+// carries none (the Go-native shape) or an empty array.
+func TestCompactForAI_QualityGapTargetsCarried(t *testing.T) {
+	// buildQuality marshals a one-report quality output whose contract
+	// coverage carries two gaps. gapTargets nil omits gap_targets; an
+	// empty slice emits "gap_targets": []; a populated slice carries
+	// index-parallel owners.
+	buildQuality := func(gapTargets []map[string]interface{}) json.RawMessage {
+		contractCoverage := map[string]interface{}{
+			"percentage":        50.0,
+			"covered_count":     1,
+			"total_contractual": 2,
+			"gaps": []map[string]interface{}{
+				{"id": "se-aabbccdd", "type": "ErrorReturn", "tier": "P0",
+					"location": "pkg/config.go:20", "description": "returns error",
+					"target": "error"},
+				{"id": "se-11223344", "type": "ReceiverMutation", "tier": "P0",
+					"location": "pkg/store.go:25", "description": "mutates receiver",
+					"target": "s"},
+			},
+			"gap_hints": []string{"assert err != nil", "assert s.saved"},
+		}
+		if gapTargets != nil {
+			contractCoverage["gap_targets"] = gapTargets
+		}
+		report := map[string]interface{}{
+			"test_function": "TestDoWork",
+			"test_location": "pkg/work_test.go:15",
+			"target_function": map[string]interface{}{
+				"package": "github.com/example/pkg", "function": "DoWork",
+				"signature": "func DoWork() error", "location": "pkg/work.go:10",
+			},
+			"contract_coverage": contractCoverage,
+			"over_specification": map[string]interface{}{
+				"count": 0, "ratio": 0.0,
+				"incidental_assertions": []interface{}{},
+				"suggestions":           []interface{}{},
+			},
+			"unmapped_assertions":            []interface{}{},
+			"assertion_count":                3,
+			"assertion_detection_confidence": 85,
+		}
+		return mustMarshal(t, map[string]interface{}{
+			"quality_reports": []map[string]interface{}{report},
+			"quality_summary": map[string]interface{}{
+				"total_tests": 1, "average_contract_coverage": 50.0,
+				"assertion_detection_confidence": 85,
+				"worst_coverage_tests":           []map[string]interface{}{report},
+			},
+		})
+	}
+
+	gapTargets := []map[string]interface{}{
+		{"package": "github.com/example/pkg", "function": "loadConfig",
+			"signature": "func loadConfig() (*Config, error)", "location": "pkg/config.go:10"},
+		{"package": "github.com/example/pkg", "function": "Save", "receiver": "*Store",
+			"signature": "func (s *Store) Save() error", "location": "pkg/store.go:40"},
+	}
+
+	payload := &ReportPayload{Quality: buildQuality(gapTargets), Errors: PayloadErrors{}}
+	data, err := payload.CompactForAI()
+	if err != nil {
+		t.Fatalf("CompactForAI: %v", err)
+	}
+
+	// quality_reports: gap_targets rides alongside gaps and gap_hints,
+	// index-parallel, with each entry's identifying fields intact (the
+	// data-model scenario's minimum: package, function, location).
+	reports := extractQualityReports(t, data)
+	if len(reports) == 0 {
+		t.Fatal("no quality reports in compact output")
+	}
+	cc, ok := reports[0]["contract_coverage"].(map[string]interface{})
+	if !ok {
+		t.Fatal("contract_coverage is not an object")
+	}
+	gaps, ok := cc["gaps"].([]interface{})
+	if !ok || len(gaps) != 2 {
+		t.Fatalf("gaps = %v, want 2 projected gaps", cc["gaps"])
+	}
+	if _, ok := cc["gap_hints"]; !ok {
+		t.Error("compact contract_coverage missing 'gap_hints' (gap_targets must ride alongside it)")
+	}
+	targets, ok := cc["gap_targets"].([]interface{})
+	if !ok {
+		t.Fatal("compact contract_coverage missing 'gap_targets'")
+	}
+	if len(targets) != len(gaps) {
+		t.Fatalf("gap_targets length = %d, want %d (index-parallel to gaps)", len(targets), len(gaps))
+	}
+	first, ok := targets[0].(map[string]interface{})
+	if !ok {
+		t.Fatal("gap_targets[0] is not an object")
+	}
+	if first["package"] != "github.com/example/pkg" || first["function"] != "loadConfig" ||
+		first["location"] != "pkg/config.go:10" {
+		t.Errorf("gap_targets[0] = %v, want loadConfig at pkg/config.go:10", first)
+	}
+	second, ok := targets[1].(map[string]interface{})
+	if !ok {
+		t.Fatal("gap_targets[1] is not an object")
+	}
+	if second["function"] != "Save" || second["receiver"] != "*Store" ||
+		second["location"] != "pkg/store.go:40" {
+		t.Errorf("gap_targets[1] = %v, want (*Store).Save at pkg/store.go:40", second)
+	}
+
+	// The summary's worst_coverage_tests project through the same
+	// projectContractCoverage, so they carry gap_targets too.
+	var envelope struct {
+		Quality struct {
+			Summary struct {
+				Worst []map[string]interface{} `json:"worst_coverage_tests"`
+			} `json:"quality_summary"`
+		} `json:"quality"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatalf("unmarshal compact quality summary: %v", err)
+	}
+	if len(envelope.Quality.Summary.Worst) != 1 {
+		t.Fatalf("worst_coverage_tests length = %d, want 1", len(envelope.Quality.Summary.Worst))
+	}
+	worstCC, ok := envelope.Quality.Summary.Worst[0]["contract_coverage"].(map[string]interface{})
+	if !ok {
+		t.Fatal("worst_coverage_tests[0].contract_coverage is not an object")
+	}
+	worstTargets, ok := worstCC["gap_targets"].([]interface{})
+	if !ok {
+		t.Fatal("compact worst_coverage_tests entry missing 'gap_targets'")
+	}
+	if len(worstTargets) != 2 {
+		t.Errorf("worst gap_targets length = %d, want 2", len(worstTargets))
+	}
+
+	// Omitempty: no gap_targets (the Go-native shape) or an empty array
+	// must omit the key from the compact output entirely.
+	for name, quality := range map[string]json.RawMessage{
+		"absent go-native shape": buildQuality(nil),
+		"empty array":            buildQuality([]map[string]interface{}{}),
+	} {
+		payload := &ReportPayload{Quality: quality, Errors: PayloadErrors{}}
+		data, err := payload.CompactForAI()
+		if err != nil {
+			t.Fatalf("%s: CompactForAI: %v", name, err)
+		}
+		reports := extractQualityReports(t, data)
+		if len(reports) == 0 {
+			t.Fatalf("%s: no quality reports in compact output", name)
+		}
+		cc, ok := reports[0]["contract_coverage"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("%s: contract_coverage is not an object", name)
+		}
+		if _, ok := cc["gap_targets"]; ok {
+			t.Errorf("%s: compact contract_coverage must omit 'gap_targets'", name)
+		}
+	}
+}
+
+// TestCompactForAI_QualitySameNameEqualCoverageLocationTieBreak pins
+// the compact report sort's final tie-break arm (task 6.5 coverage
+// ratchet): two quality reports with EQUAL contract coverage and the
+// SAME test function name — the same-named-tests-in-different-files
+// shape — must order by test location, so the compact payload stays
+// deterministic and each report's projected gap content follows its own
+// report through the sort.
+func TestCompactForAI_QualitySameNameEqualCoverageLocationTieBreak(t *testing.T) {
+	// buildQualityReport marshals one report: the same test function and
+	// coverage percentage as its sibling, distinguished by test location
+	// and gap ID.
+	buildQualityReport := func(testLocation, gapID string) map[string]interface{} {
+		return map[string]interface{}{
+			"test_function": "TestShared",
+			"test_location": testLocation,
+			"target_function": map[string]interface{}{
+				"package": "github.com/example/pkg", "function": "DoWork",
+				"signature": "func DoWork() error", "location": "pkg/work.go:10",
+			},
+			"contract_coverage": map[string]interface{}{
+				"percentage": 50.0, "covered_count": 1, "total_contractual": 2,
+				"gaps": []map[string]interface{}{
+					{"id": gapID, "type": "ErrorReturn", "tier": "P0",
+						"location": "pkg/work.go:20", "description": "returns error",
+						"target": "error"},
+				},
+				"gap_hints": []string{"assert err != nil"},
+			},
+			"over_specification": map[string]interface{}{
+				"count": 0, "ratio": 0.0,
+				"incidental_assertions": []interface{}{},
+				"suggestions":           []interface{}{},
+			},
+			"unmapped_assertions":            []interface{}{},
+			"assertion_count":                3,
+			"assertion_detection_confidence": 85,
+		}
+	}
+
+	// Input order is the REVERSE of the expected output order (the zzz
+	// file before the aaa file), and the gap IDs are chosen so
+	// ID-lexicographic order also disagrees — only the test-location
+	// tie-break produces the pinned order.
+	qualityJSON := mustMarshal(t, map[string]interface{}{
+		"quality_reports": []map[string]interface{}{
+			buildQualityReport("pkg/zzz_test.go:15", "se-11111111"),
+			buildQualityReport("pkg/aaa_test.go:20", "se-99999999"),
+		},
+		"quality_summary": map[string]interface{}{
+			"total_tests": 2, "average_contract_coverage": 50.0,
+			"assertion_detection_confidence": 85,
+		},
+	})
+
+	payload := &ReportPayload{Quality: qualityJSON, Errors: PayloadErrors{}}
+	data, err := payload.CompactForAI()
+	if err != nil {
+		t.Fatalf("CompactForAI: %v", err)
+	}
+
+	reports := extractQualityReports(t, data)
+	if len(reports) != 2 {
+		t.Fatalf("compact quality reports = %d, want 2 (both carry gaps, so both are actionable)", len(reports))
+	}
+
+	// The pinned order: aaa before zzz — equal percentage and equal test
+	// function fall through to the test-location tie-break.
+	wantOrder := []struct{ location, gapID string }{
+		{"pkg/aaa_test.go:20", "se-99999999"},
+		{"pkg/zzz_test.go:15", "se-11111111"},
+	}
+	for i, want := range wantOrder {
+		if reports[i]["test_location"] != want.location {
+			t.Errorf("reports[%d].test_location = %v, want %v — equal-coverage same-named reports must order by test location",
+				i, reports[i]["test_location"], want.location)
+		}
+		cc, ok := reports[i]["contract_coverage"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("reports[%d].contract_coverage is not an object", i)
+		}
+		gaps, ok := cc["gaps"].([]interface{})
+		if !ok || len(gaps) != 1 {
+			t.Fatalf("reports[%d].gaps = %v, want 1 projected gap", i, cc["gaps"])
+		}
+		gap, _ := gaps[0].(map[string]interface{})
+		if gap["id"] != want.gapID {
+			t.Errorf("reports[%d].gaps[0].id = %v, want %v — each report's gap content must follow its own report through the sort",
+				i, gap["id"], want.gapID)
+		}
+	}
+}
+
 // TestCompactForAI_QualityCrossRefResilience verifies that when
 // classify is nil, quality gaps still produce IDs from the quality
 // data alone (no cross-reference dependency).

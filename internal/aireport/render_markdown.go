@@ -525,11 +525,24 @@ func writeGapRows(b *strings.Builder, t *taxonomy.QualityReport, limit int) int 
 		}
 		gap := &t.ContractCoverage.Gaps[i]
 		fmt.Fprintf(b, "| %s | %s | %s | %s |\n",
-			tableName(t.TargetFunction.QualifiedName()), escapeCell(string(gap.Type)),
+			tableName(gapOwnerName(t, i)), escapeCell(string(gap.Type)),
 			escapeCell(gap.Description), escapeCell(gap.Location))
 		written++
 	}
 	return written
+}
+
+// gapOwnerName returns the function name for gap row i's Target column:
+// the per-gap owner when attribution is present, else the report-level
+// target (design D3). The bounds and non-empty-Function guards keep the
+// fallback total — a missing, short, or zero-valued GapTargets slice
+// (the Go-native path never populates it) renders exactly the
+// pre-attribution label, so degraded payloads stay renderable.
+func gapOwnerName(t *taxonomy.QualityReport, i int) string {
+	if i < len(t.ContractCoverage.GapTargets) && t.ContractCoverage.GapTargets[i].Function != "" {
+		return t.ContractCoverage.GapTargets[i].QualifiedName()
+	}
+	return t.TargetFunction.QualifiedName()
 }
 
 // writeSSACallout writes the SSA degradation callout when applicable.

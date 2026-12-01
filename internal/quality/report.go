@@ -124,18 +124,40 @@ func writeDetectionConfidence(w io.Writer, detConf int, s qualityStyles) {
 		detStyle.Render(fmt.Sprintf("%d%%", detConf)))
 }
 
-// writeGapsSection writes the untested contractual effects gaps list with optional hints.
+// writeGapsSection writes the untested contractual effects gaps list with
+// optional hints. When per-gap attribution is present (the
+// external-analyzer quality path populates GapTargets), each gap line is
+// prefixed with its owning function (design D3); otherwise gap lines
+// render exactly the pre-attribution format.
 func writeGapsSection(w io.Writer, cc taxonomy.ContractCoverage, s qualityStyles) {
 	if len(cc.Gaps) > 0 {
 		_, _ = fmt.Fprintln(w, s.muted.Render("    Gaps (untested contractual effects):"))
 		for i, gap := range cc.Gaps {
-			_, _ = fmt.Fprintf(w, "      - %s: %s (%s)\n",
-				gap.Type, gap.Description, gap.Location)
+			if owner := gapOwner(cc, i); owner != "" {
+				_, _ = fmt.Fprintf(w, "      - [%s] %s: %s (%s)\n",
+					owner, gap.Type, gap.Description, gap.Location)
+			} else {
+				_, _ = fmt.Fprintf(w, "      - %s: %s (%s)\n",
+					gap.Type, gap.Description, gap.Location)
+			}
 			if i < len(cc.GapHints) && cc.GapHints[i] != "" {
 				_, _ = fmt.Fprintf(w, "        hint: %s\n", cc.GapHints[i])
 			}
 		}
 	}
+}
+
+// gapOwner returns the qualified name of the function owning gap i when
+// per-gap attribution is present, else "" (design D3). The bounds and
+// non-empty-Function guards keep the fallback total — a missing, short,
+// or zero-valued GapTargets slice (the Go-native path never populates it)
+// yields no owner prefix, so the gap line renders exactly the
+// pre-attribution format and degraded payloads stay renderable.
+func gapOwner(cc taxonomy.ContractCoverage, i int) string {
+	if i < len(cc.GapTargets) && cc.GapTargets[i].Function != "" {
+		return cc.GapTargets[i].QualifiedName()
+	}
+	return ""
 }
 
 // writeDiscardedReturns writes the definitively unasserted discarded returns list with optional hints.

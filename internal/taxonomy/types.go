@@ -382,6 +382,16 @@ type ContractCoverage struct {
 	// always equals len(Gaps). Omitted from JSON when there are no gaps.
 	GapHints []string `json:"gap_hints,omitempty"`
 
+	// GapTargets identifies the function that owns each gap, for test
+	// functions whose mappings reference more than one target. Parallel
+	// to Gaps: len(GapTargets) == len(Gaps) when populated. Populated
+	// only by the external-analyzer quality path, which unions the
+	// effects of every mapped target into one report; the Go-native
+	// path builds one report per test-target pair, where the report
+	// target already names the owner. Omitted from JSON when there are
+	// no gaps or on the Go-native path.
+	GapTargets []FunctionTarget `json:"gap_targets,omitempty"`
+
 	// DiscardedReturns lists contractual return/error effects whose
 	// values were explicitly discarded (e.g., _ = target()),
 	// making them definitively unasserted.

@@ -253,6 +253,7 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
 | `total_contractual` | `int` | Yes | Total contractual effects |
 | `gaps` | `SideEffectRef[]?` | No | Contractual effects NOT asserted on |
 | `gap_hints` | `string[]?` | No | Go code snippets suggesting how to assert on each gap (parallel to `gaps`) |
+| `gap_targets` | `FunctionTarget[]?` | No | Function that owns each gap (index-parallel to `gaps`); populated only by the external-analyzer quality path, omitted when there are no gaps or on the Go-native path |
 | `discarded_returns` | `SideEffectRef[]?` | No | Contractual return/error effects explicitly discarded (e.g., `_ = target()`) |
 | `discarded_return_hints` | `string[]?` | No | Code snippets for discarded returns (parallel to `discarded_returns`) |
 | `no_contract_expected` | `bool?` | No | `true` when the test function targets a function in the analyzer's `discover` `test_files` set whose unioned target effects are empty; such reports are excluded from `AverageContractCoverage` |
@@ -319,6 +320,15 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
         ],
         "gap_hints": [
           "if store.lastSaved.IsZero() { t.Error(\"expected lastSaved to be set\") }"
+        ],
+        "gap_targets": [
+          {
+            "package": "github.com/example/pkg",
+            "function": "Save",
+            "receiver": "*Store",
+            "signature": "func (*Store).Save(ctx context.Context, item Item) error",
+            "location": "store.go:42:1"
+          }
         ],
         "discarded_returns": null,
         "discarded_return_hints": null

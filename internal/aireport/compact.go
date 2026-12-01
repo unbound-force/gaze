@@ -64,13 +64,14 @@ type compactQualityReport struct {
 // SideEffect slices) to minimal self-contained side-effect objects,
 // preserving hints and scalar fields.
 type compactContractCoverage struct {
-	Percentage           float64             `json:"percentage"`
-	CoveredCount         int                 `json:"covered_count"`
-	TotalContractual     int                 `json:"total_contractual"`
-	Gaps                 []compactSideEffect `json:"gaps"`
-	GapHints             []string            `json:"gap_hints,omitempty"`
-	DiscardedReturns     []compactSideEffect `json:"discarded_returns"`
-	DiscardedReturnHints []string            `json:"discarded_return_hints,omitempty"`
+	Percentage           float64                   `json:"percentage"`
+	CoveredCount         int                       `json:"covered_count"`
+	TotalContractual     int                       `json:"total_contractual"`
+	Gaps                 []compactSideEffect       `json:"gaps"`
+	GapHints             []string                  `json:"gap_hints,omitempty"`
+	GapTargets           []taxonomy.FunctionTarget `json:"gap_targets,omitempty"`
+	DiscardedReturns     []compactSideEffect       `json:"discarded_returns"`
+	DiscardedReturnHints []string                  `json:"discarded_return_hints,omitempty"`
 }
 
 // compactSideEffect is a minimal projection of taxonomy.SideEffect that
@@ -272,7 +273,13 @@ func compactQualityField(raw json.RawMessage) (json.RawMessage, error) {
 	}
 
 	sort.Slice(compactReports, func(i, j int) bool {
-		return compactReports[i].ContractCoverage.Percentage < compactReports[j].ContractCoverage.Percentage
+		if compactReports[i].ContractCoverage.Percentage != compactReports[j].ContractCoverage.Percentage {
+			return compactReports[i].ContractCoverage.Percentage < compactReports[j].ContractCoverage.Percentage
+		}
+		if compactReports[i].TestFunction != compactReports[j].TestFunction {
+			return compactReports[i].TestFunction < compactReports[j].TestFunction
+		}
+		return compactReports[i].TestLocation < compactReports[j].TestLocation
 	})
 
 	if len(compactReports) > qualityReportCap {
@@ -351,6 +358,7 @@ func projectContractCoverage(cc taxonomy.ContractCoverage) compactContractCovera
 		TotalContractual:     cc.TotalContractual,
 		Gaps:                 projectSideEffects(cc.Gaps),
 		GapHints:             cc.GapHints,
+		GapTargets:           cc.GapTargets,
 		DiscardedReturns:     projectSideEffects(cc.DiscardedReturns),
 		DiscardedReturnHints: cc.DiscardedReturnHints,
 	}
