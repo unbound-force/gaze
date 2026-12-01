@@ -76,7 +76,7 @@ ul{margin:6px 0 0;padding-left:22px}.hint{display:block;margin-top:3px;color:#4b
 <div class="metric"><span class="label">Assertions detected</span><strong>{{.AssertionCount}}</strong></div>
 <div class="metric"><span class="label">Assertion detection confidence</span><strong>{{.AssertionDetectionConfidence}}%</strong></div>
 </div>
-{{- if .Gaps}}<h3>Gaps</h3><ul>{{range .Gaps}}<li><strong>{{.Type}}</strong>: {{.Description}} <span class="muted">({{.Location}})</span>{{if .Hint}}<span class="hint">Hint: {{.Hint}}</span>{{end}}</li>{{end}}</ul>{{end}}
+{{- if .Gaps}}<h3>Gaps</h3><ul>{{range .Gaps}}<li>{{if .Owner}}<span class="muted">{{.Owner}}:</span> {{end}}<strong>{{.Type}}</strong>: {{.Description}} <span class="muted">({{.Location}})</span>{{if .Hint}}<span class="hint">Hint: {{.Hint}}</span>{{end}}</li>{{end}}</ul>{{end}}
 {{- if .DiscardedReturns}}<h3>Discarded Returns</h3><ul>{{range .DiscardedReturns}}<li><strong>{{.Type}}</strong>: {{.Description}} <span class="muted">({{.Location}})</span>{{if .Hint}}<span class="hint">Hint: {{.Hint}}</span>{{end}}</li>{{end}}</ul>{{end}}
 {{- if .Suggestions}}<h3>Remediation Suggestions</h3><ul>{{range .Suggestions}}<li>{{.}}</li>{{end}}</ul>{{end}}
 {{- if .AmbiguousEffects}}<h3>Ambiguous Effects</h3><ul>{{range .AmbiguousEffects}}<li><strong>{{.Type}}</strong>: {{.Description}} <span class="muted">({{.Location}})</span></li>{{end}}</ul>{{end}}

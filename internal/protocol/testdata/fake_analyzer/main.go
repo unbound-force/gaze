@@ -22,6 +22,8 @@
 //	--no-classify-signals Disable classify_signals capability in initialize response
 //	--no-cognitive-complexity Disable cognitive_complexity capability in initialize response
 //	--unclassified-effect Add an unclassified ContainerMutation effect to "add" in the analyze response
+//	--multi-target-mapping Swap the analyze/test_mapping/discover fixtures to one test whose
+//	                       mappings reference two targets (multi-target determinism tests)
 package main
 
 import (
@@ -34,11 +36,12 @@ import (
 )
 
 type analyzerOptions struct {
-	noDiscover    bool
-	discoverError bool
-	emptyDiscover bool
-	reportCounts  bool
-	methodCounts  map[string]int
+	noDiscover         bool
+	discoverError      bool
+	emptyDiscover      bool
+	reportCounts       bool
+	multiTargetMapping bool
+	methodCounts       map[string]int
 }
 
 type request struct {
@@ -76,6 +79,7 @@ func main() {
 	flag.BoolVar(&options.discoverError, "discover-error", false, "return a JSON-RPC error for discover requests")
 	flag.BoolVar(&options.emptyDiscover, "empty-discover", false, "return an empty test_files list for discover requests")
 	flag.BoolVar(&options.reportCounts, "report-counts", false, "write per-method invocation counts to stderr at EOF")
+	flag.BoolVar(&options.multiTargetMapping, "multi-target-mapping", false, "swap analyze/test_mapping/discover fixtures to one test whose mappings reference two targets")
 	noClassifySignals := flag.Bool("no-classify-signals", false, "disable classify_signals capability in initialize response")
 	unclassifiedEffect := flag.Bool("unclassified-effect", false, "add an unclassified ContainerMutation effect to \"add\" in the analyze response")
 	flag.Parse()
@@ -189,6 +193,9 @@ func handleRequest(req request, streaming, noDocCoverage, noClassifySignals, noC
 		}
 
 	case "analyze":
+		if options.multiTargetMapping {
+			return multiTargetAnalyzeResponse(req.ID)
+		}
 		addEffects := []map[string]any{}
 		if unclassifiedEffect {
 			addEffects = append(addEffects, map[string]any{
@@ -302,6 +309,9 @@ func handleRequest(req request, streaming, noDocCoverage, noClassifySignals, noC
 		if options.emptyDiscover {
 			testFiles = []string{}
 		}
+		if options.multiTargetMapping {
+			testFiles = []string{"tests/test_pipeline.py"}
+		}
 		return response{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -313,6 +323,9 @@ func handleRequest(req request, streaming, noDocCoverage, noClassifySignals, noC
 		}
 
 	case "test_mapping":
+		if options.multiTargetMapping {
+			return multiTargetTestMappingResponse(req.ID)
+		}
 		return response{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -501,6 +514,131 @@ func writeStreamResponse(id int64) {
 		}
 		fmt.Fprintln(os.Stdout, string(data))
 		os.Stdout.Sync()
+	}
+}
+
+// multiTargetAnalyzeResponse builds the analyze response for
+// --multi-target-mapping: two target functions — alpha_utils.combine (the
+// alphabetically first package) and zeta_utils.blend — each carrying
+// contractual side effects. The effect IDs (sha256-derived by the adapter
+// from pkg:func:type:location) and locations are chosen so that
+// target-grouped order, ID-lexicographic order, and location-lexicographic
+// order are pairwise distinct: combine's declared-first gap (ErrorReturn,
+// ":9:5") sorts after its declared-second gap (MapMutation, ":14:5") by
+// location, and blend's DatabaseWrite holds the lexicographically smallest
+// effect ID. An implementation that orders gaps by effect ID or location
+// instead of grouping by target fails the session determinism tests.
+func multiTargetAnalyzeResponse(id int64) response {
+	return response{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result: map[string]any{
+			"functions": []map[string]any{
+				{
+					"name":    "combine",
+					"package": "alpha_utils",
+					"file":    "alpha_utils/blend.py",
+					"line":    10,
+					"side_effects": []map[string]any{
+						{
+							"type":        "ReturnValue",
+							"description": "returns the combined result",
+							"location":    "alpha_utils/blend.py:12:5",
+							"target":      "result",
+							"classification": map[string]any{
+								"label":      "contractual",
+								"confidence": 90,
+							},
+						},
+						{
+							"type":        "ErrorReturn",
+							"description": "raises BlendError on invalid input",
+							"location":    "alpha_utils/blend.py:9:5",
+							"target":      "BlendError",
+							"classification": map[string]any{
+								"label":      "contractual",
+								"confidence": 85,
+							},
+						},
+						{
+							"type":        "MapMutation",
+							"description": "updates the blend options map",
+							"location":    "alpha_utils/blend.py:14:5",
+							"target":      "options",
+							"classification": map[string]any{
+								"label":      "contractual",
+								"confidence": 80,
+							},
+						},
+					},
+				},
+				{
+					"name":    "blend",
+					"package": "zeta_utils",
+					"file":    "zeta_utils/blend.py",
+					"line":    30,
+					"side_effects": []map[string]any{
+						{
+							"type":        "DatabaseWrite",
+							"description": "persists the blend record",
+							"location":    "zeta_utils/blend.py:32:5",
+							"target":      "records",
+							"classification": map[string]any{
+								"label":      "contractual",
+								"confidence": 88,
+							},
+						},
+						{
+							"type":        "ReturnValue",
+							"description": "returns the blend identifier",
+							"location":    "zeta_utils/blend.py:34:5",
+							"target":      "id",
+							"classification": map[string]any{
+								"label":      "contractual",
+								"confidence": 92,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// multiTargetTestMappingResponse builds the test_mapping response for
+// --multi-target-mapping: a single test function, test_pipeline, whose
+// mappings reference both analyze targets. combine's ReturnValue and
+// blend's ReturnValue are asserted, leaving combine's ErrorReturn and
+// MapMutation and blend's DatabaseWrite as contract-coverage gaps owned by
+// both targets (2 of 5 contractual effects asserted → 40%).
+func multiTargetTestMappingResponse(id int64) response {
+	return response{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result: map[string]any{
+			"mappings": []map[string]any{
+				{
+					"test_function":      "test_pipeline",
+					"test_file":          "tests/test_pipeline.py",
+					"assertion_location": "tests/test_pipeline.py:10",
+					"assertion_type":     "equality",
+					"target_function":    "combine",
+					"target_package":     "alpha_utils",
+					"side_effect_type":   "ReturnValue",
+					"confidence":         80,
+				},
+				{
+					"test_function":      "test_pipeline",
+					"test_file":          "tests/test_pipeline.py",
+					"assertion_location": "tests/test_pipeline.py:12",
+					"assertion_type":     "equality",
+					"target_function":    "blend",
+					"target_package":     "zeta_utils",
+					"side_effect_type":   "ReturnValue",
+					"confidence":         75,
+				},
+			},
+		},
 	}
 }
 

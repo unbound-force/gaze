@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/unbound-force/gaze/v2/internal/crap"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // renderFixture loads a payload fixture, optionally restricts its
@@ -979,5 +980,464 @@ func TestRenderMarkdown_NoRecommendations(t *testing.T) {
 	}
 	if !strings.Contains(out, "No recommendations — no functions at or above the CRAP threshold.") {
 		t.Error("missing empty-recommendations line")
+	}
+}
+
+// TestGapOwnerName pins design D3's fallback rule at helper level
+// (task 3.1): the gaps-table Target column names the per-gap owner when
+// attribution is present, and falls back to the report-level target on a
+// missing, short, or zero-valued GapTargets slice.
+func TestGapOwnerName(t *testing.T) {
+	report := &taxonomy.QualityReport{
+		TargetFunction: taxonomy.FunctionTarget{Package: "app", Function: "primary"},
+		ContractCoverage: taxonomy.ContractCoverage{
+			Gaps: make([]taxonomy.SideEffect, 4),
+			// Deliberately shorter than Gaps and carrying a zero-valued
+			// entry: indices 1-3 exercise every fallback guard.
+			GapTargets: []taxonomy.FunctionTarget{
+				{Package: "app", Function: "owner"},
+				{},
+				{Package: "app", Function: "Save", Receiver: "*Store"},
+			},
+		},
+	}
+
+	tests := []struct {
+		name string
+		i    int
+		want string
+	}{
+		{"owner present", 0, "owner"},
+		{"zero-valued entry falls back", 1, "primary"},
+		{"receiver-qualified owner", 2, "(*Store).Save"},
+		{"index beyond GapTargets falls back", 3, "primary"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := gapOwnerName(report, tt.i); got != tt.want {
+				t.Errorf("gapOwnerName(i=%d) = %q, want %q", tt.i, got, tt.want)
+			}
+		})
+	}
+
+	// Nil GapTargets — the Go-native shape — always falls back.
+	goNative := &taxonomy.QualityReport{
+		TargetFunction: taxonomy.FunctionTarget{Function: "solo"},
+		ContractCoverage: taxonomy.ContractCoverage{
+			Gaps: make([]taxonomy.SideEffect, 1),
+		},
+	}
+	if got := gapOwnerName(goNative, 0); got != "solo" {
+		t.Errorf("gapOwnerName with nil GapTargets = %q, want %q", got, "solo")
+	}
+}
+
+// TestRenderMarkdown_GapTargetAttribution pins design D3's markdown rule
+// at render level (task 3.1; the writeGapRows half of task 4.3(a)):
+// gaps-table rows name each gap's owning function when the
+// external-analyzer path populated GapTargets, and fall back to the
+// report-level target when attribution is absent, zero-valued, or
+// shorter than Gaps. The golden fixtures carry no GapTargets, so they
+// pin the pure fallback byte-for-byte; this test reaches the
+// attribution path those bytes cannot.
+func TestRenderMarkdown_GapTargetAttribution(t *testing.T) {
+	p := loadPayloadFixture(t, "payload-full.json")
+
+	var quality qualityOutput
+	if err := json.Unmarshal(p.Quality, &quality); err != nil {
+		t.Fatalf("decode quality: %v", err)
+	}
+	// WorstCoverageTests[0] is TestProcessMessage (report target
+	// (*队列处理器).处理消息) with 12 gaps. Attribution names gap 0's
+	// owner; gap 1 carries a zero-valued entry and gaps 2+ run past the
+	// slice — both must fall back to the report target.
+	worst := &quality.Summary.WorstCoverageTests[0]
+	worst.ContractCoverage.GapTargets = []taxonomy.FunctionTarget{
+		{Package: "github.com/example/project/internal/config", Function: "loadConfig"},
+		{},
+	}
+
+	raw, err := json.Marshal(quality)
+	if err != nil {
+		t.Fatalf("marshal quality: %v", err)
+	}
+	p.Quality = raw
+
+	out, err := RenderMarkdown(p, AIOutcome{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "| `loadConfig` | ReturnValue | returns int at position 0 |"; !strings.Contains(out, want) {
+		t.Errorf("attributed gap 0 must name its owner: missing %q", want)
+	}
+	if want := "| `(*队列处理器).处理消息` | ErrorReturn | returns error at position 1 |"; !strings.Contains(out, want) {
+		t.Errorf("zero-valued owner must fall back to report target: missing %q", want)
+	}
+	if want := "| `(*队列处理器).处理消息` | ReceiverMutation | mutates receiver field 已处理 |"; !strings.Contains(out, want) {
+		t.Errorf("gap past the GapTargets slice must fall back to report target: missing %q", want)
+	}
+
+	// A hostile owner is an analyzer-controlled untrusted string: it must
+	// flow through tableName exactly like a hostile report-level target
+	// (design D3's escaping clause), so brackets and angle brackets stay
+	// backslash-escaped inside the code span. The cross-surface hostile
+	// matrix is task 4.6(c); this pins the markdown wiring.
+	worst.ContractCoverage.GapTargets = []taxonomy.FunctionTarget{
+		{Function: "<script>[x](https://evil.example)"},
+	}
+	raw, err = json.Marshal(quality)
+	if err != nil {
+		t.Fatalf("marshal quality: %v", err)
+	}
+	p.Quality = raw
+
+	out, err = RenderMarkdown(p, AIOutcome{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "| `\\<script\\>\\[x\\](https://evil.example)` | ReturnValue |"
+	if !strings.Contains(out, want) {
+		t.Errorf("hostile owner must be escaped through tableName: missing %q", want)
+	}
+}
+
+// gapsTableRows extracts the data rows of the "Coverage Gaps in Worst
+// Tests" table in render order: every table row after the header and
+// separator lines, up to the first non-row line.
+func gapsTableRows(t *testing.T, out string) []string {
+	t.Helper()
+	const header = "| Target | Effect | Description | Location |"
+	lines := strings.Split(out, "\n")
+	headerAt := -1
+	for i, line := range lines {
+		if line == header {
+			headerAt = i
+			break
+		}
+	}
+	if headerAt < 0 {
+		t.Fatalf("gaps table header %q not found in rendered report", header)
+	}
+	var rows []string
+	// headerAt+1 is the separator row; data rows follow it.
+	for _, line := range lines[headerAt+2:] {
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		rows = append(rows, line)
+	}
+	return rows
+}
+
+// assertExactRows compares extracted gaps-table rows against the
+// expected full row strings, in table order.
+func assertExactRows(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("gaps table has %d rows, want %d:\ngot:\n%s", len(got), len(want), strings.Join(got, "\n"))
+	}
+	for i, row := range got {
+		if row != want[i] {
+			t.Errorf("gaps row[%d] = %q, want %q", i, row, want[i])
+		}
+	}
+}
+
+// TestRenderMarkdown_GapRowsMultiTargetExact pins task 4.3(a) (design
+// D3/D5; QEX-FR-002's "Markdown gap rows name the owning function" and
+// "Go-native gap rows fall back to the report target" scenarios): for a
+// multi-target worst test — one whose gaps belong to two target
+// functions besides its report target — every gaps-table row names the
+// function that owns that gap, and with GapTargets absent every row
+// falls back to the report-level target. Where
+// TestRenderMarkdown_GapTargetAttribution above probes individual rows
+// by substring, this test compares the full extracted table body as
+// exact row bytes, so a row that is present but misordered, mislabeled,
+// or blanket-labeled with the report's first target fails.
+func TestRenderMarkdown_GapRowsMultiTargetExact(t *testing.T) {
+	p := loadPayloadFixture(t, "payload-full.json")
+
+	var quality qualityOutput
+	if err := json.Unmarshal(p.Quality, &quality); err != nil {
+		t.Fatalf("decode quality: %v", err)
+	}
+
+	// A multi-target report: TestProcessOrder's mappings reference
+	// loadConfig and (*Store).Save besides its primary target Process.
+	// Gaps 0-1 belong to the other targets; gap 2 belongs to Process
+	// itself, so attribution must name it per-gap rather than by
+	// fallback.
+	report := taxonomy.QualityReport{
+		TestFunction: "TestProcessOrder",
+		TestLocation: "internal/order/process_test.go:12:1",
+		TargetFunction: taxonomy.FunctionTarget{
+			Package:  "github.com/example/project/internal/order",
+			Function: "Process",
+			Location: "internal/order/order.go:30:1",
+		},
+		ContractCoverage: taxonomy.ContractCoverage{
+			Percentage:       33.3,
+			CoveredCount:     1,
+			TotalContractual: 3,
+			Gaps: []taxonomy.SideEffect{
+				{Type: taxonomy.ReturnValue, Description: "returns order ID at position 0", Location: "internal/config/config.go:10:2"},
+				{Type: taxonomy.ReceiverMutation, Description: "mutates receiver field saved", Location: "internal/store/store.go:20:2"},
+				{Type: taxonomy.ErrorReturn, Description: "returns error at position 1", Location: "internal/order/order.go:35:2"},
+			},
+			GapTargets: []taxonomy.FunctionTarget{
+				{Package: "github.com/example/project/internal/config", Function: "loadConfig", Location: "internal/config/config.go:10:1"},
+				{Package: "github.com/example/project/internal/store", Function: "Save", Receiver: "*Store", Location: "internal/store/store.go:20:1"},
+				{Package: "github.com/example/project/internal/order", Function: "Process", Location: "internal/order/order.go:30:1"},
+			},
+		},
+	}
+	quality.Summary.WorstCoverageTests = []taxonomy.QualityReport{report}
+
+	render := func() string {
+		raw, err := json.Marshal(quality)
+		if err != nil {
+			t.Fatalf("marshal quality: %v", err)
+		}
+		p.Quality = raw
+		out, err := RenderMarkdown(p, AIOutcome{})
+		if err != nil {
+			t.Fatalf("RenderMarkdown: %v", err)
+		}
+		return out
+	}
+
+	// Attribution present: each row's Target column names the gap's
+	// owner — never a blanket report-target label.
+	rows := gapsTableRows(t, render())
+	wantAttributed := []string{
+		"| `loadConfig` | ReturnValue | returns order ID at position 0 | internal/config/config.go:10:2 |",
+		"| `(*Store).Save` | ReceiverMutation | mutates receiver field saved | internal/store/store.go:20:2 |",
+		"| `Process` | ErrorReturn | returns error at position 1 | internal/order/order.go:35:2 |",
+	}
+	assertExactRows(t, rows, wantAttributed)
+
+	// Attribution absent — the Go-native shape — every row falls back
+	// to the report-level target, byte-identical to the pre-attribution
+	// table.
+	quality.Summary.WorstCoverageTests[0].ContractCoverage.GapTargets = nil
+	rows = gapsTableRows(t, render())
+	wantFallback := []string{
+		"| `Process` | ReturnValue | returns order ID at position 0 | internal/config/config.go:10:2 |",
+		"| `Process` | ReceiverMutation | mutates receiver field saved | internal/store/store.go:20:2 |",
+		"| `Process` | ErrorReturn | returns error at position 1 | internal/order/order.go:35:2 |",
+	}
+	assertExactRows(t, rows, wantFallback)
+}
+
+// TestRenderMarkdown_GapRowsMalformedGapTargets pins task 4.6(a)+(b)
+// (design D3/D5; spec.md:116-126 "Malformed analyzer input degrades
+// deterministically" and spec.md:169-180 "Length-mismatched gap targets fall
+// back safely"): when GapTargets is not index-parallel to Gaps — shorter,
+// longer, or carrying a zero-valued entry — the gaps table must use a
+// per-gap owner only where the gap index is within len(GapTargets) and the
+// entry's function name is non-empty, falling back to the report-level
+// target label for every other index, without panicking.
+//
+// The zero-valued mid-slice entry is exactly the shape a defensive
+// ownerByEffectID miss leaves in BuildQualityFromMappings (a gap whose
+// effect ID never entered the union index), and an entry with an empty
+// function name is the scenario's third malformed shape. Both are
+// unreachable through the adapter's public API — the index and the union
+// are built in the same sorted pass, so the join is total by construction
+// (see TestBuildQualityFromMappings_DuplicateEffectIDFirstWins) — but the
+// renderer contract is pinned here at the rendering boundary, where the
+// malformed shapes can be constructed directly (a truncated or hand-edited
+// persisted payload reaches this code the same way).
+func TestRenderMarkdown_GapRowsMalformedGapTargets(t *testing.T) {
+	p := loadPayloadFixture(t, "payload-full.json")
+
+	var quality qualityOutput
+	if err := json.Unmarshal(p.Quality, &quality); err != nil {
+		t.Fatalf("decode quality: %v", err)
+	}
+
+	// A three-gap report whose GapTargets are replaced per subtest with a
+	// malformed (not index-parallel) slice. The report-level target
+	// "primary" is the mandated fallback for every unowned position.
+	base := taxonomy.QualityReport{
+		TestFunction: "TestMalformed",
+		TestLocation: "src/malformed_test.ts:5:1",
+		TargetFunction: taxonomy.FunctionTarget{
+			Package:  "example.com/pkg",
+			Function: "primary",
+			Location: "src/primary.ts:1:1",
+		},
+		ContractCoverage: taxonomy.ContractCoverage{
+			Percentage:       25,
+			CoveredCount:     1,
+			TotalContractual: 4,
+			Gaps: []taxonomy.SideEffect{
+				{Type: taxonomy.ReturnValue, Description: "gap zero", Location: "src/a.ts:1"},
+				{Type: taxonomy.ErrorReturn, Description: "gap one", Location: "src/b.ts:2"},
+				{Type: taxonomy.ReceiverMutation, Description: "gap two", Location: "src/c.ts:3"},
+			},
+		},
+	}
+
+	cases := []struct {
+		name       string
+		gapTargets []taxonomy.FunctionTarget
+		wantRows   []string
+	}{
+		{
+			// Truncated: gaps 1-2 fall back to the report-level target.
+			name:       "shorter_than_gaps",
+			gapTargets: []taxonomy.FunctionTarget{{Function: "ownerZero"}},
+			wantRows: []string{
+				"| `ownerZero` | ReturnValue | gap zero | src/a.ts:1 |",
+				"| `primary` | ErrorReturn | gap one | src/b.ts:2 |",
+				"| `primary` | ReceiverMutation | gap two | src/c.ts:3 |",
+			},
+		},
+		{
+			// The adapter join-miss landing shape: entry 1 is zero-valued
+			// (empty function name), so gap one falls back to the report
+			// target while its neighbors stay attributed.
+			name: "zero_valued_mid_slice",
+			gapTargets: []taxonomy.FunctionTarget{
+				{Function: "ownerZero"},
+				{},
+				{Function: "ownerTwo"},
+			},
+			wantRows: []string{
+				"| `ownerZero` | ReturnValue | gap zero | src/a.ts:1 |",
+				"| `primary` | ErrorReturn | gap one | src/b.ts:2 |",
+				"| `ownerTwo` | ReceiverMutation | gap two | src/c.ts:3 |",
+			},
+		},
+		{
+			// Longer: all three gaps own their entries; the surplus
+			// entries are ignored, never read out of bounds.
+			name: "longer_than_gaps",
+			gapTargets: []taxonomy.FunctionTarget{
+				{Function: "ownerZero"},
+				{Function: "ownerOne"},
+				{Function: "ownerTwo"},
+				{Function: "ownerThree"},
+				{Function: "ownerFour"},
+			},
+			wantRows: []string{
+				"| `ownerZero` | ReturnValue | gap zero | src/a.ts:1 |",
+				"| `ownerOne` | ErrorReturn | gap one | src/b.ts:2 |",
+				"| `ownerTwo` | ReceiverMutation | gap two | src/c.ts:3 |",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			report := base
+			report.ContractCoverage.GapTargets = tc.gapTargets
+			quality.Summary.WorstCoverageTests = []taxonomy.QualityReport{report}
+
+			raw, err := json.Marshal(quality)
+			if err != nil {
+				t.Fatalf("marshal quality: %v", err)
+			}
+			p.Quality = raw
+			out, err := RenderMarkdown(p, AIOutcome{})
+			if err != nil {
+				t.Fatalf("RenderMarkdown: %v", err)
+			}
+			assertExactRows(t, gapsTableRows(t, out), tc.wantRows)
+		})
+	}
+}
+
+// TestRenderMarkdown_GapOwnerEscapingMatchesTargetLabel pins task 4.6(c)
+// (design D3/D5; spec.md:140-152, "Analyzer-controlled owner strings are
+// escaped"): a hostile analyzer-supplied gap-owner name — carrying
+// table-breaking pipes, a newline, and HTML-significant markup — must pass
+// through the same escaping pipeline as the report-level target label on
+// this surface (tableName: code span + markdown cell escaping), so it
+// cannot break out of the table or inject markup.
+//
+// The equality is pinned twice: a hostile GapTargets owner and a hostile
+// report-level TargetFunction must render byte-identical Target cells, AND
+// that shared rendering must equal the hand-written escaped literal, so a
+// regression in either the owner path or tableName itself fails
+// independently.
+func TestRenderMarkdown_GapOwnerEscapingMatchesTargetLabel(t *testing.T) {
+	// Covers the escaping-relevant character classes in one name: a
+	// table-breaking pipe, a line-breaking newline, and markup brackets.
+	const hostile = "Evil|Owner\n<script>alert(1)</script>"
+
+	p := loadPayloadFixture(t, "payload-full.json")
+
+	var quality qualityOutput
+	if err := json.Unmarshal(p.Quality, &quality); err != nil {
+		t.Fatalf("decode quality: %v", err)
+	}
+
+	base := taxonomy.QualityReport{
+		TestFunction: "TestHostileOwner",
+		TestLocation: "src/hostile_test.ts:9:1",
+		ContractCoverage: taxonomy.ContractCoverage{
+			Percentage:       0,
+			CoveredCount:     0,
+			TotalContractual: 1,
+			Gaps: []taxonomy.SideEffect{
+				{Type: taxonomy.ReturnValue, Description: "gap zero", Location: "src/a.ts:1"},
+			},
+		},
+	}
+
+	render := func(report taxonomy.QualityReport) string {
+		quality.Summary.WorstCoverageTests = []taxonomy.QualityReport{report}
+		raw, err := json.Marshal(quality)
+		if err != nil {
+			t.Fatalf("marshal quality: %v", err)
+		}
+		p.Quality = raw
+		out, err := RenderMarkdown(p, AIOutcome{})
+		if err != nil {
+			t.Fatalf("RenderMarkdown: %v", err)
+		}
+		return out
+	}
+
+	// Report A: the hostile name arrives as the gap OWNER (analyzer-
+	// controlled GapTargets), with a benign report-level target.
+	attributed := base
+	attributed.TargetFunction = taxonomy.FunctionTarget{
+		Package:  "example.com/pkg",
+		Function: "primary",
+		Location: "src/primary.ts:1:1",
+	}
+	attributed.ContractCoverage.GapTargets = []taxonomy.FunctionTarget{{Function: hostile}}
+
+	// Report B: the same hostile name arrives as the report-level target —
+	// the pre-existing label path this scenario holds the owner to.
+	reportTarget := base
+	reportTarget.TargetFunction = taxonomy.FunctionTarget{
+		Package:  "example.com/pkg",
+		Function: hostile,
+		Location: "src/hostile.ts:1:1",
+	}
+	reportTarget.ContractCoverage.GapTargets = nil
+
+	rowsA := gapsTableRows(t, render(attributed))
+	rowsB := gapsTableRows(t, render(reportTarget))
+	if len(rowsA) != 1 || len(rowsB) != 1 {
+		t.Fatalf("gaps table rows: attributed %d, report-target %d, want 1 each", len(rowsA), len(rowsB))
+	}
+	if rowsA[0] != rowsB[0] {
+		t.Errorf("hostile owner row %q must equal the hostile report-target row %q — both names must pass through the identical escaping pipeline",
+			rowsA[0], rowsB[0])
+	}
+
+	// The hand-written literal: tableName wraps the name in a single
+	// backtick code span (the name contains no backticks to extend) and
+	// escapeCellMarkup maps the newline to a space and escapes |, <, and >.
+	// Pinned so a regression in either path fails with the exact bytes.
+	want := "| `Evil\\|Owner \\<script\\>alert(1)\\</script\\>` | ReturnValue | gap zero | src/a.ts:1 |"
+	if rowsA[0] != want {
+		t.Errorf("hostile owner row = %q, want %q", rowsA[0], want)
 	}
 }

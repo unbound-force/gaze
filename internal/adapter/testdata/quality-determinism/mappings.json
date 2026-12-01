@@ -1,0 +1,32 @@
+[
+  {
+    "test_function": "test_parse_and_save",
+    "test_file": "src/integration_test.ts",
+    "assertion_location": "src/integration_test.ts:31",
+    "assertion_type": "error_check",
+    "target_function": "save",
+    "target_package": "store",
+    "side_effect_type": "DatabaseWrite",
+    "confidence": 90
+  },
+  {
+    "test_function": "test_parse_and_save",
+    "test_file": "src/integration_test.ts",
+    "assertion_location": "src/integration_test.ts:32",
+    "assertion_type": "equality",
+    "target_function": "parse",
+    "target_package": "app",
+    "side_effect_type": "ReturnValue",
+    "confidence": 85
+  },
+  {
+    "test_function": "test_parse_and_save",
+    "test_file": "src/integration_test.ts",
+    "assertion_location": "src/integration_test.ts:33",
+    "assertion_type": "",
+    "target_function": "parse",
+    "target_package": "app",
+    "side_effect_type": "LogWrite",
+    "confidence": 40
+  }
+]

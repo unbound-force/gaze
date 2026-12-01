@@ -20,6 +20,14 @@ import (
 // directly, reusing quality.ComputeContractCoverage for the metric
 // computation.
 //
+// Design decision D2 (external-analyzer-quality-gap-order-is-n): each
+// report's ContractCoverage.GapTargets is index-parallel to its Gaps
+// slice — whenever gaps exist, len(GapTargets) == len(Gaps), and
+// entry i identifies the target function that owns Gaps[i]'s effect.
+// Owners are joined through an effect-ID index built while the
+// unioned effect list is assembled; GapTargets stays nil when there
+// are no gaps, and the Go-native quality path never populates it.
+//
 // AssertionDetectionConfidence is computed as a proxy: the fraction of
 // this test's emitted mapping rows with a recognized (non-empty)
 // AssertionType. This is NOT identical to the Go-native
@@ -36,14 +44,18 @@ func BuildQualityFromMappings(
 		function string
 	}
 
-	// Group side effects by target function.
+	// Group side effects by target function. targetByFunc keeps each
+	// key's full FunctionTarget, first result wins — a generalization
+	// of the location-only projection it replaces, so the per-gap
+	// attribution below can name the owning function without a second
+	// pass over results.
 	effectsByFunc := make(map[funcKey][]taxonomy.SideEffect)
-	locationByFunc := make(map[funcKey]string)
+	targetByFunc := make(map[funcKey]taxonomy.FunctionTarget)
 	for _, r := range results {
 		key := funcKey{pkg: r.Target.Package, function: r.Target.Function}
 		effectsByFunc[key] = append(effectsByFunc[key], r.SideEffects...)
-		if _, ok := locationByFunc[key]; !ok {
-			locationByFunc[key] = r.Target.Location
+		if _, ok := targetByFunc[key]; !ok {
+			targetByFunc[key] = r.Target
 		}
 	}
 
@@ -72,14 +84,41 @@ func BuildQualityFromMappings(
 
 		// Union side effects across all referenced targets so that
 		// contract coverage considers the full effect surface the
-		// test exercises, not just the first target.
+		// test exercises, not just the first target. Targets are
+		// visited in sorted (package, function) order rather than
+		// map order: Go randomizes map iteration, and gaps, gap
+		// hints, and ambiguous effects inherit this union's order,
+		// so identical input must produce identical reports
+		// (external-analyzer-quality-gap-order-is-n, design D1).
+		// The sort is total by construction — funcKey is exactly
+		// the (package, function) pair and targetSet holds no
+		// duplicate keys — so sort.Slice's instability cannot
+		// reorder tied entries.
+		targets := make([]funcKey, 0, len(targetSet))
+		for fk := range targetSet {
+			targets = append(targets, fk)
+		}
+		sort.Slice(targets, func(i, j int) bool {
+			if targets[i].pkg != targets[j].pkg {
+				return targets[i].pkg < targets[j].pkg
+			}
+			return targets[i].function < targets[j].function
+		})
 		var effects []taxonomy.SideEffect
 		seen := make(map[string]bool)
-		for fk := range targetSet {
+		// ownerByEffectID joins each unioned effect back to the target
+		// whose effectsByFunc entry contributed it, for the per-gap
+		// attribution below. The dedup guard makes the index
+		// first-wins: a malformed analyzer reusing an effect ID across
+		// functions attributes it to whichever target the union took
+		// it from, so the join stays deterministic (design D2).
+		ownerByEffectID := make(map[string]funcKey)
+		for _, fk := range targets {
 			for _, e := range effectsByFunc[fk] {
 				if !seen[e.ID] {
 					seen[e.ID] = true
 					effects = append(effects, e)
+					ownerByEffectID[e.ID] = fk
 				}
 			}
 		}
@@ -106,6 +145,23 @@ func BuildQualityFromMappings(
 
 		// Compute contract coverage using the shared quality function.
 		cc := quality.ComputeContractCoverage(effects, taxonomyMappings)
+
+		// Attribute each gap to its owning function: join the gap's
+		// effect ID through ownerByEffectID to targetByFunc (design
+		// D2). The join is total by construction — every gap is an
+		// element of effects, and every element of effects entered
+		// the union through exactly one effectsByFunc entry — so
+		// GapTargets lands index-parallel to Gaps. A defensive miss
+		// leaves a zero FunctionTarget, which renderers handle via
+		// their Function != "" fallback.
+		if len(cc.Gaps) > 0 {
+			cc.GapTargets = make([]taxonomy.FunctionTarget, len(cc.Gaps))
+			for i, gap := range cc.Gaps {
+				if fk, ok := ownerByEffectID[gap.ID]; ok {
+					cc.GapTargets[i] = targetByFunc[fk]
+				}
+			}
+		}
 
 		// No-contract-expected sentinel: a test function targeting a
 		// confirmed test file (via discover) whose unioned target effects
@@ -139,10 +195,16 @@ func BuildQualityFromMappings(
 		report := taxonomy.QualityReport{
 			TestFunction: tk.testFunction,
 			TestLocation: tk.testFile,
+			// Package and Function stay sourced from the mapping, with
+			// only Location borrowed from the first analysis result
+			// for the primary target — the pre-change projection, now
+			// via the generalized map. Using the full targetByFunc
+			// entry here would also populate Receiver and Signature,
+			// changing the report JSON beyond this change's scope.
 			TargetFunction: taxonomy.FunctionTarget{
 				Package:  primaryTarget.pkg,
 				Function: primaryTarget.function,
-				Location: locationByFunc[primaryTarget],
+				Location: targetByFunc[primaryTarget].Location,
 			},
 			ContractCoverage:             cc,
 			OverSpecification:            overSpec,
@@ -154,9 +216,19 @@ func BuildQualityFromMappings(
 		reports = append(reports, report)
 	}
 
-	// Sort reports by test function name for deterministic output.
+	// Sort reports by (test function, test location) — the report's
+	// identity pair — for a total, deterministic order. The pre-sort
+	// order comes from mappingsByTest map iteration and sort.Slice is
+	// unstable, so two same-named tests in different files could
+	// otherwise swap between runs. The pair is unique per report —
+	// mappingsByTest groups by exactly (test function, test file) — so
+	// no two distinct reports tie and the order is total
+	// (external-analyzer-quality-gap-order-is-n, design D4).
 	sort.Slice(reports, func(i, j int) bool {
-		return reports[i].TestFunction < reports[j].TestFunction
+		if reports[i].TestFunction != reports[j].TestFunction {
+			return reports[i].TestFunction < reports[j].TestFunction
+		}
+		return reports[i].TestLocation < reports[j].TestLocation
 	})
 
 	summary := buildQualitySummary(reports)
@@ -243,8 +315,25 @@ func buildQualitySummary(reports []taxonomy.QualityReport) *taxonomy.PackageSumm
 			nonSentinel = append(nonSentinel, r)
 		}
 	}
+	// Total order on (percentage, test function, test location).
+	// Percentage alone leaves ties to sort.Slice's instability, and the
+	// pre-sort order comes from mappingsByTest map iteration, so tied
+	// entries — and bottom-5 membership under boundary ties — could
+	// permute between runs. (TestFunction, TestLocation) is each
+	// report's unique identity — mappingsByTest groups by exactly that
+	// pair — so the three-key comparison admits no ties and the order
+	// is total. Percentages are finite by construction
+	// (ComputeContractCoverage guards total > 0 before dividing), so
+	// the != then < comparisons never observe NaN
+	// (external-analyzer-quality-gap-order-is-n, design D4).
 	sort.Slice(nonSentinel, func(i, j int) bool {
-		return nonSentinel[i].ContractCoverage.Percentage < nonSentinel[j].ContractCoverage.Percentage
+		if nonSentinel[i].ContractCoverage.Percentage != nonSentinel[j].ContractCoverage.Percentage {
+			return nonSentinel[i].ContractCoverage.Percentage < nonSentinel[j].ContractCoverage.Percentage
+		}
+		if nonSentinel[i].TestFunction != nonSentinel[j].TestFunction {
+			return nonSentinel[i].TestFunction < nonSentinel[j].TestFunction
+		}
+		return nonSentinel[i].TestLocation < nonSentinel[j].TestLocation
 	})
 	limit := 5
 	if len(nonSentinel) < limit {

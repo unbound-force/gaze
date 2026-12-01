@@ -1,0 +1,128 @@
+[
+  {
+    "target": {
+      "package": "app",
+      "function": "parse",
+      "signature": "func parse(input string) (Result, error)",
+      "location": "src/parse.ts:10"
+    },
+    "side_effects": [
+      {
+        "id": "se-keep-ret",
+        "type": "ReturnValue",
+        "tier": "P0",
+        "location": "src/parse.ts:11",
+        "description": "returns the parsed result",
+        "target": "",
+        "classification": {
+          "label": "contractual",
+          "confidence": 90,
+          "signals": null
+        }
+      },
+      {
+        "id": "se-zeta-err",
+        "type": "ErrorReturn",
+        "tier": "P0",
+        "location": "src/parse.ts:9",
+        "description": "returns a parse error",
+        "target": "",
+        "classification": {
+          "label": "contractual",
+          "confidence": 90,
+          "signals": null
+        }
+      },
+      {
+        "id": "se-alpha-mut",
+        "type": "PointerArgMutation",
+        "tier": "P0",
+        "location": "src/parse.ts:12",
+        "description": "mutates the out parameter",
+        "target": "out",
+        "classification": {
+          "label": "contractual",
+          "confidence": 90,
+          "signals": null
+        }
+      },
+      {
+        "id": "se-keep-log",
+        "type": "LogWrite",
+        "tier": "P2",
+        "location": "src/parse.ts:13",
+        "description": "writes a parse log line",
+        "target": "",
+        "classification": {
+          "label": "incidental",
+          "confidence": 90,
+          "signals": null
+        }
+      }
+    ],
+    "metadata": {
+      "gaze_version": "",
+      "language": "",
+      "language_version": "",
+      "warnings": null,
+      "duration_ms": 0
+    }
+  },
+  {
+    "target": {
+      "package": "store",
+      "function": "save",
+      "receiver": "*Store",
+      "signature": "func (s *Store) Save(item Item) error",
+      "location": "src/store.ts:20"
+    },
+    "side_effects": [
+      {
+        "id": "se-mid-write",
+        "type": "DatabaseWrite",
+        "tier": "P2",
+        "location": "src/store.ts:21",
+        "description": "persists the item",
+        "target": "",
+        "classification": {
+          "label": "contractual",
+          "confidence": 85,
+          "signals": null
+        }
+      },
+      {
+        "id": "se-mid-map",
+        "type": "MapMutation",
+        "tier": "P1",
+        "location": "src/store.ts:22",
+        "description": "updates the row cache map",
+        "target": "",
+        "classification": {
+          "label": "contractual",
+          "confidence": 85,
+          "signals": null
+        }
+      },
+      {
+        "id": "se-mid-amb",
+        "type": "StdoutWrite",
+        "tier": "P3",
+        "location": "src/store.ts:23",
+        "description": "prints a save trace",
+        "target": "",
+        "classification": {
+          "label": "ambiguous",
+          "confidence": 55,
+          "signals": null
+        }
+      }
+    ],
+    "metadata": {
+      "gaze_version": "",
+      "language": "",
+      "language_version": "",
+      "warnings": null,
+      "duration_ms": 0
+    }
+  }
+]

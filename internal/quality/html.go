@@ -42,6 +42,7 @@ type qualityHTMLReport struct {
 }
 
 type qualityHTMLEffect struct {
+	Owner       string
 	Type        string
 	Description string
 	Location    string
@@ -124,10 +125,10 @@ func buildQualityHTMLData(reports []taxonomy.QualityReport, summary *taxonomy.Pa
 			OverSpecificationPercentage:  report.OverSpecification.Ratio * 100,
 			AssertionCount:               report.AssertionCount,
 			AssertionDetectionConfidence: report.AssertionDetectionConfidence,
-			Gaps:                         buildQualityHTMLEffects(report.ContractCoverage.Gaps, report.ContractCoverage.GapHints),
-			DiscardedReturns:             buildQualityHTMLEffects(report.ContractCoverage.DiscardedReturns, report.ContractCoverage.DiscardedReturnHints),
+			Gaps:                         buildQualityHTMLEffects(report.ContractCoverage.Gaps, report.ContractCoverage.GapHints, report.ContractCoverage.GapTargets),
+			DiscardedReturns:             buildQualityHTMLEffects(report.ContractCoverage.DiscardedReturns, report.ContractCoverage.DiscardedReturnHints, nil),
 			Suggestions:                  report.OverSpecification.Suggestions,
-			AmbiguousEffects:             buildQualityHTMLEffects(report.AmbiguousEffects, nil),
+			AmbiguousEffects:             buildQualityHTMLEffects(report.AmbiguousEffects, nil, nil),
 			UnmappedAssertions:           buildQualityHTMLAssertions(report.UnmappedAssertions),
 		}
 		for _, assertion := range view.UnmappedAssertions {
@@ -145,13 +146,16 @@ func buildQualityHTMLData(reports []taxonomy.QualityReport, summary *taxonomy.Pa
 	return data
 }
 
-func buildQualityHTMLEffects(effects []taxonomy.SideEffect, hints []string) []qualityHTMLEffect {
+func buildQualityHTMLEffects(effects []taxonomy.SideEffect, hints []string, owners []taxonomy.FunctionTarget) []qualityHTMLEffect {
 	views := make([]qualityHTMLEffect, 0, len(effects))
 	for index, effect := range effects {
 		view := qualityHTMLEffect{
 			Type:        string(effect.Type),
 			Description: effect.Description,
 			Location:    effect.Location,
+		}
+		if index < len(owners) && owners[index].Function != "" {
+			view.Owner = owners[index].QualifiedName()
 		}
 		if index < len(hints) {
 			view.Hint = hints[index]
