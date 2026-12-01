@@ -35,7 +35,7 @@
 
 ## 3. Regression guard (design D4)
 
-- [ ] 3.1 Add a test to `internal/scaffold/ci_test.go` (named for the
+- [x] 3.1 Add a test to `internal/scaffold/ci_test.go` (named for the
   guard it provides, e.g. `TestNodeWorkflow_StagedUploadContract`)
   that renders the Node template, parses it as YAML, extracts the
   staging step's `run` command and the upload step's `path`, resolves
@@ -45,7 +45,7 @@
   workspace, executes the staging command there via
   `exec.Command("sh", "-c", …)` with `cmd.Dir` set to the workspace,
   and asserts the coverage file exists under the resolved upload path.
-- [ ] 3.2 In the same test, assert no component of the resolved upload
+- [x] 3.2 In the same test, assert no component of the resolved upload
   path begins with `.` (encoding `actions/upload-artifact` v4.4.0+'s
   default hidden-file exclusion as a local rule, with a comment naming
   the upstream default and issue #446). Verify the assertion fails
