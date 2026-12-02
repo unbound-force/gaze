@@ -108,7 +108,7 @@ jobs:
   release:
     name: Release
     needs: [validate-module-major, validate-workflow-floor, validate-ai-report-default]
-    uses: jflowers/ship/.github/workflows/go-release.yml@3b0ce8bf47183be402df9eaec16644c213eee5f7 # v0.12.0
+    uses: jflowers/ship/.github/workflows/go-release.yml@89679f740f9a24b84eeb70d28ccefec616313f01 # v0.13.0
     with:
       tag: ${{ inputs.tag }}
       ci_checks: '["Unit + Integration Tests (Go 1.24)", "Unit + Integration Tests (Go 1.25)", "MegaLinter"]'
