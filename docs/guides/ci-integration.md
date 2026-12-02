@@ -161,7 +161,7 @@ That gives CI two useful properties:
 to stderr — so a project-customized agent cannot change CI output.
 
 The [Reusable Workflow](#reusable-workflow) has this behavior from v2.4.0, the
-first release that contains it. Its `gaze-version` default is `v2.7.0`. A
+first release that contains it. Its `gaze-version` default is `v2.7.1`. A
 caller that pins `uses:` below `@v2.4.0`, or passes an older `gaze-version`,
 installs a binary whose adapter output is not validated. (Gaze's own CI
 dogfoods the reusable workflow with `build-from-source: true`, so it always
@@ -177,7 +177,9 @@ optional model and thresholds); the entire opencode configuration — provider,
 model, permissions, and API key — arrives through a single secret, so the
 consumer controls the whole configuration. The workflow installs pinned
 toolchains, runs `gaze report --ai=opencode`, and enforces the supplied
-thresholds.
+thresholds. Unset thresholds are report-only from v2.7.1: on earlier tags an
+unset threshold input arrives as `0` and is enforced, so a caller pinned below
+`@v2.7.1` that sets no thresholds fails on any project with a CRAPload above 0.
 
 ### Inputs and secrets
 
@@ -190,7 +192,7 @@ thresholds.
 | `max-gaze-crapload` | number | no | `-1` | Fail when the GazeCRAPload exceeds this value. A negative value means unset: the flag is omitted and the report is report-only for this threshold. `0` is a live threshold. |
 | `min-contract-coverage` | number | no | `-1` | Fail when average contract coverage falls below this percentage. A negative value means unset: the flag is omitted and the report is report-only for this threshold. `0` is a live threshold. |
 | `opencode-version` | string | no | `1.19.0` | opencode-ai npm version to install. |
-| `gaze-version` | string | no | `v2.7.0` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
+| `gaze-version` | string | no | `v2.7.1` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
 | `build-from-source` | boolean | no | `false` | Build gaze from the checked-out tree instead of installing `gaze-version`. Intended only for the gaze repository's own dogfood job; fails unless the checked-out module is `github.com/unbound-force/gaze/v2`. |
 | `go-version` | string | no | `1.25` | Go toolchain version for the report job. |
 | `analyzer` | string | no | `""` | External analyzer binary (e.g. `gaze-analyzer-typescript`, `gaze-analyzer-python`). When set, the report runs `gaze report <packages> --analyzer=<analyzer>` and `coverprofile` is omitted — the analyzer reads coverage from the artifact contents. |
@@ -365,10 +367,10 @@ jobs:
     needs: test
     permissions:
       contents: read
-    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.7.0
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.7.1
     with:
       coverage-artifact: coverage-out
-      gaze-version: v2.7.0
+      gaze-version: v2.7.1
       max-crapload: 38
       max-gaze-crapload: 6
       min-contract-coverage: 8
@@ -407,7 +409,7 @@ Consumers using an external analyzer (e.g. [reading-stone](https://github.com/ze
 
 ```yaml
   gaze-ai-report:
-    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.7.0
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.7.1
     with:
       coverage-artifact: coverage-out
       analyzer: gaze-analyzer-typescript
