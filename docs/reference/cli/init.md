@@ -171,7 +171,7 @@ In a Node or Python project, the floor is higher — the analyzer inputs the cal
 Error: gaze version "v2.6.0" cannot pin the Node CI workflow: its analyzer inputs first ship in v2.7.0; install gaze from a release tag (>= v2.7.0) or pass --gaze-version
 ```
 
-Pass `--gaze-version v2.7.0` to pin an explicit release tag.
+Pass `--gaze-version v2.7.1` to pin an explicit release tag.
 
 ## See Also
 
