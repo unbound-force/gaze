@@ -473,9 +473,9 @@ func TestCIWorkflow_ReusableExternalAnalyzerInputs(t *testing.T) {
 		{name: "build-from-source", wantType: "boolean", wantDefault: "false"},
 		{name: "gaze-version", wantType: "string"},
 		{name: "model", wantType: "string"},
-		{name: "max-crapload", wantType: "number"},
-		{name: "max-gaze-crapload", wantType: "number"},
-		{name: "min-contract-coverage", wantType: "number"},
+		{name: "max-crapload", wantType: "number", wantDefault: "-1"},
+		{name: "max-gaze-crapload", wantType: "number", wantDefault: "-1"},
+		{name: "min-contract-coverage", wantType: "number", wantDefault: "-1"},
 	}
 	for _, want := range goContract {
 		input, ok := inputs[want.name]
@@ -627,5 +627,77 @@ func TestCIWorkflow_ReusableExternalAnalyzerInputs(t *testing.T) {
 	}
 	if reportIdx >= skippedIdx {
 		t.Errorf("Run gaze AI report (%d) must precede Report skipped (%d)", reportIdx, skippedIdx)
+	}
+}
+
+// TestCIWorkflow_ReusableThresholdGuards runs the reusable workflow's
+// real "Run gaze AI report" script against a stub gaze and checks the
+// threshold flags it passes (ai-report-unset-thresholds, #458). An
+// unset `type: number` input with no default evaluates to 0, which
+// gaze enforces, so the inputs default to -1 and the script must treat
+// negative and empty values as unset while keeping 0 live. Substring
+// pins alone let the old [ -n ... ] guards ship with a comment that
+// claimed the opposite.
+func TestCIWorkflow_ReusableThresholdGuards(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("skipping: bash not found in PATH")
+	}
+	report := reusableStep(t, loadReusableWorkflow(t), "Run gaze AI report")
+	for _, name := range []string{"MAX_CRAPLOAD", "MAX_GAZE_CRAPLOAD", "MIN_CONTRACT_COVERAGE"} {
+		if _, ok := report.Env[name]; !ok {
+			t.Fatalf("Run gaze AI report must read %s from env", name)
+		}
+	}
+
+	stubDir := t.TempDir()
+	argsFile := filepath.Join(stubDir, "args")
+	stub := "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$GAZE_ARGS_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "gaze"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("write stub gaze: %v", err)
+	}
+
+	const flagCrap, flagGaze, flagContract = "--max-crapload", "--max-gaze-crapload", "--min-contract-coverage"
+	rows := []struct {
+		name                   string
+		crap, gazeCrap, contra string
+		want                   []string
+	}{
+		{"defaults are report-only", "-1", "-1", "-1", nil},
+		{"empty values are report-only", "", "", "", nil},
+		{"any negative value is unset", "-5", "-1", "-100", nil},
+		{"explicit zero is live", "0", "-1", "-1", []string{flagCrap + "=0"}},
+		{"positive values pass through", "38", "6", "8", []string{flagCrap + "=38", flagGaze + "=6", flagContract + "=8"}},
+		{"mixed set and unset", "-1", "0", "45", []string{flagGaze + "=0", flagContract + "=45"}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			_ = os.Remove(argsFile)
+			cmd := exec.Command("bash", "-c", report.Run)
+			cmd.Env = append(os.Environ(),
+				"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GAZE_ARGS_FILE="+argsFile,
+				"GAZE_MODEL=", "ANALYZER=", "LANGUAGE=",
+				"PACKAGES=./...", "COVERPROFILE=coverage.out",
+				"MAX_CRAPLOAD="+row.crap,
+				"MAX_GAZE_CRAPLOAD="+row.gazeCrap,
+				"MIN_CONTRACT_COVERAGE="+row.contra)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("Run gaze AI report script failed: %v\noutput:\n%s", err, out)
+			}
+			raw, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatalf("stub gaze was not invoked: %v\noutput:\n%s", err, out)
+			}
+			var got []string
+			for _, arg := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				if strings.HasPrefix(arg, flagCrap+"=") || strings.HasPrefix(arg, flagGaze+"=") || strings.HasPrefix(arg, flagContract+"=") {
+					got = append(got, arg)
+				}
+			}
+			if strings.Join(got, " ") != strings.Join(row.want, " ") {
+				t.Errorf("threshold flags = %q, want %q (all args: %q)", got, row.want, strings.TrimSpace(string(raw)))
+			}
+		})
 	}
 }

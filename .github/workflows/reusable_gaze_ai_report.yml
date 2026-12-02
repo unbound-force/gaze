@@ -47,16 +47,25 @@ on:
         default: "coverage.out"
         type: string
       max-crapload:
-        description: "Fail when the CRAPload exceeds this value."
+        description: "Fail when the CRAPload exceeds this value. Negative (the default, -1) means unset."
         required: false
+        # Sentinel, not 0: an unset number input with no default
+        # evaluates to 0, which gaze enforces as a live threshold.
+        default: -1
         type: number
       max-gaze-crapload:
-        description: "Fail when the GazeCRAPload exceeds this value."
+        description: "Fail when the GazeCRAPload exceeds this value. Negative (the default, -1) means unset."
         required: false
+        # Sentinel, not 0: an unset number input with no default
+        # evaluates to 0, which gaze enforces as a live threshold.
+        default: -1
         type: number
       min-contract-coverage:
-        description: "Fail when average contract coverage falls below this percentage."
+        description: "Fail when average contract coverage falls below this percentage. Negative (the default, -1) means unset."
         required: false
+        # Sentinel, not 0: an unset number input with no default
+        # evaluates to 0, which gaze enforces as a live threshold.
+        default: -1
         type: number
       opencode-version:
         description: "opencode-ai npm version to install."
@@ -237,21 +246,26 @@ jobs:
           if [ -z "$ANALYZER" ] && [ -n "$COVERPROFILE" ]; then
             COVERPROFILE_ARG="--coverprofile=$COVERPROFILE"
           fi
-          # Threshold inputs are optional: unset `type: number` inputs
-          # render as empty strings in env, so the guards below omit the
-          # flags and the report runs in report-only mode. An explicit 0
-          # is NOT treated as unset — it passes through as a live
-          # threshold (gaze enforces thresholds set to 0).
+          # Threshold inputs are optional and default to -1. An unset
+          # `type: number` input with no default evaluates to 0, not an
+          # empty string, so the default is a negative sentinel: a
+          # negative (or empty) value omits the flag and the report runs
+          # report-only for that threshold. An explicit 0 is NOT treated
+          # as unset — it passes through as a live threshold (gaze
+          # enforces thresholds set to 0).
           THRESHOLDS=""
-          if [ -n "$MAX_CRAPLOAD" ]; then
-            THRESHOLDS="$THRESHOLDS --max-crapload=$MAX_CRAPLOAD"
-          fi
-          if [ -n "$MAX_GAZE_CRAPLOAD" ]; then
-            THRESHOLDS="$THRESHOLDS --max-gaze-crapload=$MAX_GAZE_CRAPLOAD"
-          fi
-          if [ -n "$MIN_CONTRACT_COVERAGE" ]; then
-            THRESHOLDS="$THRESHOLDS --min-contract-coverage=$MIN_CONTRACT_COVERAGE"
-          fi
+          case "$MAX_CRAPLOAD" in
+            -*|"") ;;
+            *) THRESHOLDS="$THRESHOLDS --max-crapload=$MAX_CRAPLOAD" ;;
+          esac
+          case "$MAX_GAZE_CRAPLOAD" in
+            -*|"") ;;
+            *) THRESHOLDS="$THRESHOLDS --max-gaze-crapload=$MAX_GAZE_CRAPLOAD" ;;
+          esac
+          case "$MIN_CONTRACT_COVERAGE" in
+            -*|"") ;;
+            *) THRESHOLDS="$THRESHOLDS --min-contract-coverage=$MIN_CONTRACT_COVERAGE" ;;
+          esac
           # $PACKAGES expands unquoted on purpose: the input accepts
           # space-separated patterns, and the value comes from the
           # caller's checked-in workflow (repo-owner trusted). The
