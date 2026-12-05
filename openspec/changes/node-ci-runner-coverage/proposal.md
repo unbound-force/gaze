@@ -112,20 +112,28 @@ tests. Template rendering will be golden-file tested per
 runner, and scaffold integration will be covered by existing
 and new e2e cases. No external service is required.
 
-Coverage evidence (Constitution Principle IV): every function added
-or extended by this change — `detectNodeRunner`,
-`readPackageJSONTestScript`,
-`ciTemplatePathForNodeRunner`, `completeCIContext`, and
-`renderCIWorkflowTemplateForVariant` — measured at 100.0% line
-coverage by `go tool cover -func` (reproducible via
-`go test -race -count=1 -short -coverprofile` on
-`./internal/scaffold/`). This is recorded evidence of the shipped
-test depth, not an enforced gate: no CI step parses per-function
-line coverage, and the repository's enforced ratchets are the
-module-level Gaze gates (CRAPload, GazeCRAPload, average contract
-coverage). The regression protection for these functions is
-behavioral: `TestDetectNodeRunner` (the SC-FR-001 scenario matrix —
-lockfiles, script substrings with each disjunct isolated,
+Coverage evidence (Constitution Principle IV): enumerated from the
+diff hunks, the functions added or extended by this change are
+`detectNodeRunner`, `readPackageJSONTestScript`,
+`ciTemplatePathForNodeRunner`, and `completeCIContext` — each
+measured at 100.0% line coverage by `go tool cover -func`
+(reproducible via `go test -race -count=1 -short -coverprofile` on
+`./internal/scaffold/`) — plus `writeCIWorkflow`, extended with
+the runner-selection lines (`ciTemplatePathForNodeRunner` dispatch
+under `ciVariantNode`), which are exercised by the e2e
+variant-scaffolding subtests; the function as a whole measures
+86.7% because its two uncovered lines are pre-existing defensive
+error branches (a stat failure other than not-exist, and an
+embedded-template read failure) that predate this change and are
+unreachable without corrupting the embedded FS.
+`renderCIWorkflowTemplateForVariant` is untouched by this diff and
+makes no coverage claim here. This is recorded evidence of the
+shipped test depth, not an enforced gate: no CI step parses
+per-function line coverage, and the repository's enforced ratchets
+are the module-level Gaze gates (CRAPload, GazeCRAPload, average
+contract coverage). The regression protection for these functions
+is behavioral: `TestDetectNodeRunner` (the SC-FR-001 scenario
+matrix — lockfiles, script substrings with each disjunct isolated,
 non-string `scripts.test`, literal-data metacharacters,
 precedence, malformed JSON), the per-variant golden-file
 byte-identity tests, the `VariantYAMLStructure` table (YAML
