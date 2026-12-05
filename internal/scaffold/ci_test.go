@@ -1046,6 +1046,11 @@ func TestDetectNodeRunner(t *testing.T) {
 		// detectNodeRunner only ever calls strings.Contains).
 		{name: "literal data with metacharacters selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun test; rm -rf /"}}`}, want: nodeRunnerBun},
 		{name: "literal data with metacharacters selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test; echo $(whoami)"}}`}, want: nodeRunnerNodeTest},
+		// Design D2: the scripts.test match is a case-sensitive substring
+		// containment on the raw string. A capitalized "Bun Test" matches
+		// neither disjunct, so this row pins case sensitivity — a future
+		// relaxation to case-insensitive matching would flip it to Bun.
+		{name: "case-variant script defaults", files: map[string]string{"package.json": `{"scripts":{"test":"Bun Test"}}`}, want: nodeRunnerDefault},
 		{name: "node --test selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`}, want: nodeRunnerNodeTest},
 		{name: "default vitest", files: map[string]string{"package.json": `{"scripts":{"test":"vitest run"}}`}, want: nodeRunnerDefault},
 		{name: "default jest", files: map[string]string{"package.json": `{"scripts":{"test":"jest"}}`}, want: nodeRunnerDefault},
