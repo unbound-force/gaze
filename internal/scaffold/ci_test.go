@@ -1037,8 +1037,13 @@ func TestDetectNodeRunner(t *testing.T) {
 		{name: "bun --bun alone selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun --bun run check"}}`}, want: nodeRunnerBun},
 		// SC-FR-001 literal-data scenario: metacharacters and embedded
 		// commands are matched as a literal substring only, never
-		// interpreted or executed (the row passing at all proves no
-		// execution — an executed "rm -rf /" would fail the test run).
+		// interpreted or executed. These rows pin the data-treatment
+		// contract as observable behavior (the return value matches on
+		// metacharacter-laden scripts.test); they do not by themselves
+		// prove non-execution. The non-execution guarantee is
+		// structural — the detection path contains no exec call
+		// (readPackageJSONTestScript uses json.Unmarshal and
+		// detectNodeRunner only ever calls strings.Contains).
 		{name: "literal data with metacharacters selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun test; rm -rf /"}}`}, want: nodeRunnerBun},
 		{name: "literal data with metacharacters selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test; echo $(whoami)"}}`}, want: nodeRunnerNodeTest},
 		{name: "node --test selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`}, want: nodeRunnerNodeTest},
