@@ -60,7 +60,20 @@ The `--ci` flag additionally scaffolds `.github/workflows/gaze-ai-report.yml`: a
 The generated workflow owns both halves of the pipeline. The exact toolchain depends on the detected project marker:
 
 - **Go** (`go.mod`): `test` job checks out, `setup-go` (from `go` directive), `go test -race -count=1 -short -coverprofile=coverage.out ./...`, upload `coverage.out`
-- **Node** (`package.json`, no `go.mod`): `setup-node` (24), `npm ci`, `npm test -- --coverage`, staged `coverage/` upload under `$RUNNER_TEMP` (outside the workspace, outside hidden paths); caller passes `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`, `node-version: "24"`, `setup: npm ci && npm run build && npm link` (installs the analyzer in the report job)
+- **Node** (`package.json`, no `go.mod`): `setup-node` (24) and `npm ci`
+  by default (`npm test -- --coverage` for vitest/jest), with runner-aware
+  variants — Bun (`bun.lockb` / `bun.lock` / `bunfig.toml` or `bun test` in
+  `scripts.test`): `setup-bun` → `bun install --frozen-lockfile` →
+  `bun test --coverage --coverage-reporter=lcov`; `node:test`
+  (`node --test` in `scripts.test`): `node --test
+  --experimental-test-coverage --test-reporter=lcov
+  --test-reporter-destination=coverage/lcov.info` — staged `coverage/`
+  upload under `$RUNNER_TEMP` and caller passes
+  `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`,
+  `node-version: "24"`, `setup: npm ci && npm run build && npm link` in all
+  cases; Bun and node:test write `coverage/lcov.info` (Bun without
+  `FN`/`FNDA` records) where the report job stages it, and the report is
+  empty until the analyzer supports lcov
 - **Python** (`pyproject.toml`, no `go.mod`/`package.json`): `setup-python` (3.12), `pip install -e . && pip install pytest pytest-cov`, `pytest --cov`, upload `coverage.xml`; caller passes `analyzer: gaze-analyzer-python`, `packages: ./src/...`, `python-version: "3.12"`, `setup: pip install -e .` (installs the analyzer in the report job)
 
 A `gaze-ai-report` job then calls `unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@<version>` with the coverage artifact and the `OPENCODE_CONFIG_CONTENT` secret.
