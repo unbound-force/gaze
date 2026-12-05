@@ -12,6 +12,14 @@
 #
 # The `uses:` pin below targets a gaze release tag. For immutable pinning,
 # replace the tag with the tag's 40-character commit SHA.
+#
+# Coverage-format note: the `node --test` lcov reporter writes
+# coverage/lcov.info. The TypeScript analyzer reads Istanbul
+# coverage-final.json today, so the gaze report step finds no coverage
+# data and reports empty until analyzer lcov support ships
+# (zero-dot-force/reading-stone). The threshold inputs below stay
+# commented out by default, so this cannot silently pass a governance
+# gate.
 name: Gaze AI Report
 
 on:
