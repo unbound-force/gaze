@@ -631,22 +631,16 @@ func readPackageJSONTestScript(dir string) string {
 	if err != nil {
 		return ""
 	}
-	// Minimal unmarshal: only need scripts.test.
+	// Minimal unmarshal: only need scripts.test (typed string field avoids interface assertion; non-string values cause Unmarshal error and fall through to default).
 	var pkg struct {
-		Scripts map[string]interface{} `json:"scripts"`
+		Scripts struct {
+			Test string `json:"test"`
+		} `json:"scripts"`
 	}
 	if err := json.Unmarshal(data, &pkg); err != nil {
 		return ""
 	}
-	if pkg.Scripts == nil {
-		return ""
-	}
-	if v, ok := pkg.Scripts["test"]; ok {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
+	return pkg.Scripts.Test
 }
 
 // completeCIContext resolves the remaining CI-scaffolding inputs

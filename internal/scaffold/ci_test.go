@@ -1061,11 +1061,14 @@ func TestDetectNodeRunner(t *testing.T) {
 		{name: "empty scripts defaults", files: map[string]string{"package.json": `{"scripts":{}}`}, want: nodeRunnerDefault},
 		{name: "no test script defaults", files: map[string]string{"package.json": `{"name":"app"}`}, want: nodeRunnerDefault},
 		// SC-FR-001 non-string half: scripts.test carries a non-string
-		// JSON value, so readPackageJSONTestScript's v.(string)
-		// fallthrough branch must execute and return the default
-		// runner without error.
+		// JSON value, so readPackageJSONTestScript must fall through
+		// to the default runner without error (typed string field
+		// causes Unmarshal error for non-string, which is handled
+		// as default).
 		{name: "non-string test script defaults", files: map[string]string{"package.json": `{"scripts":{"test":123}}`}, want: nodeRunnerDefault},
 		{name: "boolean test script defaults", files: map[string]string{"package.json": `{"scripts":{"test":true}}`}, want: nodeRunnerDefault},
+		{name: "object test script defaults", files: map[string]string{"package.json": `{"scripts":{"test":{}}}`}, want: nodeRunnerDefault},
+		{name: "array test script defaults", files: map[string]string{"package.json": `{"scripts":{"test":[]}}`}, want: nodeRunnerDefault},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
