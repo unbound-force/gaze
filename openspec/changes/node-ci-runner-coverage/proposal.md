@@ -108,3 +108,14 @@ and `package.json` scripts, exercised by table-driven unit
 tests. Template rendering will be golden-file tested per
 runner, and scaffold integration will be covered by existing
 and new e2e cases. No external service is required.
+
+Coverage ratchet (Constitution Principle IV): every function
+added or extended by this change — `detectNodeRunner`,
+`readPackageJSONTestScript`, `parseJSON`,
+`ciTemplatePathForNodeRunner`, `completeCIContext`, and
+`renderCIWorkflowTemplateForVariant` — is measured at 100.0%
+line coverage by `go tool cover -func` (reproducible via
+`go test -race -count=1 -short -coverprofile` on
+`./internal/scaffold/`). That measured floor is the ratchet:
+a future change that drops any of these functions below
+100.0% line coverage is a test failure, not a warning.
