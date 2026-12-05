@@ -62,8 +62,8 @@ The generated workflow owns both halves of the pipeline. The exact toolchain dep
 - **Go** (`go.mod`): `test` job checks out, `setup-go` (from `go` directive), `go test -race -count=1 -short -coverprofile=coverage.out ./...`, upload `coverage.out`
 - **Node** (`package.json`, no `go.mod`): `setup-node` (24) and `npm ci`
   by default (`npm test -- --coverage` for vitest/jest), with runner-aware
-  variants — Bun (`bun.lockb` / `bun.lock` / `bunfig.toml` or `bun test` in
-  `scripts.test`): `setup-bun` → `bun install --frozen-lockfile` →
+  variants — Bun (`bun.lockb` / `bun.lock` / `bunfig.toml` or `bun test` /
+  `bun --bun` in `scripts.test`): `setup-bun` → `bun install --frozen-lockfile` →
   `bun test --coverage --coverage-reporter=lcov`; `node:test`
   (`node --test` in `scripts.test`): `mkdir -p coverage && node --test
   --experimental-test-coverage --test-reporter=lcov

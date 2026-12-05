@@ -333,7 +333,7 @@ artifact and the `OPENCODE_CONFIG_CONTENT` secret:
 
   **Runner variants**: `gaze init --ci` picks the Node test step by test
   runner. Bun is detected by `bun.lockb` / `bun.lock` / `bunfig.toml` or
-  `bun test` in `scripts.test` and scaffolds `oven-sh/setup-bun` →
+  `bun test` / `bun --bun` in `scripts.test` and scaffolds `oven-sh/setup-bun` →
   `bun install --frozen-lockfile` → `bun test --coverage
   --coverage-reporter=lcov`. `node:test` is detected by `node --test` in
   `scripts.test` and scaffolds `mkdir -p coverage && node --test
