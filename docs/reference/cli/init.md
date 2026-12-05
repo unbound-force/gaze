@@ -65,15 +65,18 @@ The generated workflow owns both halves of the pipeline. The exact toolchain dep
   variants — Bun (`bun.lockb` / `bun.lock` / `bunfig.toml` or `bun test` in
   `scripts.test`): `setup-bun` → `bun install --frozen-lockfile` →
   `bun test --coverage --coverage-reporter=lcov`; `node:test`
-  (`node --test` in `scripts.test`): `node --test
+  (`node --test` in `scripts.test`): `mkdir -p coverage && node --test
   --experimental-test-coverage --test-reporter=lcov
-  --test-reporter-destination=coverage/lcov.info` — staged `coverage/`
-  upload under `$RUNNER_TEMP` and caller passes
-  `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`,
-  `node-version: "24"`, `setup: npm ci && npm run build && npm link` in all
-  cases; Bun and node:test write `coverage/lcov.info` (Bun without
-  `FN`/`FNDA` records) where the report job stages it, and the report is
-  empty until the analyzer supports lcov
+  --test-reporter-destination=coverage/lcov.info` (the mkdir is required:
+  Node's test runner does not create parent directories for the reporter
+  destination) — staged `coverage/` upload under `$RUNNER_TEMP` and caller
+  passes `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`,
+  `node-version: "24"`, `setup: npm ci && npm run build && npm link` (Bun:
+  `setup: npm install && npm run build && npm link`, since `npm ci`
+  requires a `package-lock.json` a Bun-first project does not carry); Bun
+  and node:test write `coverage/lcov.info` (Bun without `FN`/`FNDA`
+  records) where the report job stages it, and the report is empty until
+  the analyzer supports lcov
 - **Python** (`pyproject.toml`, no `go.mod`/`package.json`): `setup-python` (3.12), `pip install -e . && pip install pytest pytest-cov`, `pytest --cov`, upload `coverage.xml`; caller passes `analyzer: gaze-analyzer-python`, `packages: ./src/...`, `python-version: "3.12"`, `setup: pip install -e .` (installs the analyzer in the report job)
 
 A `gaze-ai-report` job then calls `unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@<version>` with the coverage artifact and the `OPENCODE_CONFIG_CONTENT` secret.

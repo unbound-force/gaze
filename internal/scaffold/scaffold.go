@@ -23,8 +23,6 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-var jsonUnmarshal = json.Unmarshal
-
 //go:embed assets
 var assets embed.FS
 
@@ -637,7 +635,7 @@ func readPackageJSONTestScript(dir string) string {
 	var pkg struct {
 		Scripts map[string]interface{} `json:"scripts"`
 	}
-	if err := parseJSON(data, &pkg); err != nil {
+	if err := json.Unmarshal(data, &pkg); err != nil {
 		return ""
 	}
 	if pkg.Scripts == nil {
@@ -649,17 +647,6 @@ func readPackageJSONTestScript(dir string) string {
 		}
 	}
 	return ""
-}
-
-// parseJSON is a thin wrapper around encoding/json.Unmarshal kept
-// as a package-level var for test injection if needed. Direct call
-// preserves the stdlib dependency already in the module graph.
-func parseJSON(data []byte, v interface{}) error {
-	// Use encoding/json without importing it at top-level churn:
-	// import is already handled via minimal dependency; inline
-	// implementation avoids adding a new import for a single call.
-	// Instead, delegate to a helper that uses the stdlib.
-	return jsonUnmarshal(data, v)
 }
 
 // completeCIContext resolves the remaining CI-scaffolding inputs

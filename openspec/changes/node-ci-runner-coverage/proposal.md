@@ -39,16 +39,19 @@ debug a silent mismatch between their runner and the scaffold.
 
 ## New Capabilities
 
-- `node-ci-runner-detection`: Detects the Node test runner from
-  project markers and `package.json` scripts when scaffolding
-  the CI workflow.
-- `node-ci-runner-templates`: Runner-specific CI workflow
-  templates for Bun and node:test that write `coverage/lcov.info`.
+None. Both requirements ship as a delta to the existing
+`ci-scaffolding` capability — the house convention for
+CI-scaffold requirements (see init-ci-scaffold,
+ci-external-analyzer-support, and
+gaze-init-ci-node-scaffolded-workflow-up).
 
 ## Modified Capabilities
 
-- `ci-scaffold-node`: Modified to select the CI workflow template
-  by detected runner instead of emitting a single Node template.
+- `ci-scaffolding`: Extended with runner detection
+  (`SC-FR-001`) and runner-specific CI workflow templates
+  (`SC-FR-002`) for the Node variant — Bun and node:test
+  templates that write `coverage/lcov.info`, selected by the
+  detected runner instead of emitting a single Node template.
   The Go and Python paths are unchanged.
 
 ## Removed Capabilities
@@ -111,7 +114,7 @@ and new e2e cases. No external service is required.
 
 Coverage evidence (Constitution Principle IV): every function added
 or extended by this change — `detectNodeRunner`,
-`readPackageJSONTestScript`, `parseJSON`,
+`readPackageJSONTestScript`,
 `ciTemplatePathForNodeRunner`, `completeCIContext`, and
 `renderCIWorkflowTemplateForVariant` — measured at 100.0% line
 coverage by `go tool cover -func` (reproducible via

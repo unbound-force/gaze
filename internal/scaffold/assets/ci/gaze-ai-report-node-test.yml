@@ -56,12 +56,15 @@ jobs:
         run: npm ci
 
       - name: Test with coverage
-        run: node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
+        # mkdir first: Node's test runner opens the reporter destination
+        # as a write stream and does not create parent directories, so a
+        # fresh checkout (no coverage/ yet) would fail with ENOENT.
+        run: mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
 
       # Stage the coverage directory into a staging root before
       # upload: actions/upload-artifact strips the least-common-ancestor
       # directory of the upload path, so uploading `coverage` directly
-      # would put coverage-final.json at the artifact root. Staging
+      # would put the coverage files at the artifact root. Staging
       # preserves the coverage/ prefix so the analyzer finds its files
       # at the conventional path after download. The staging root lives
       # under $RUNNER_TEMP, outside the workspace and outside any

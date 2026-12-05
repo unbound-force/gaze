@@ -1,10 +1,14 @@
 # Every requirement id below lives in this change
-# alone. Related capabilities keep their own allocations:
+# alone. The capability delta is filed under the existing
+# ci-scaffolding capability (the house convention for CI-scaffold
+# requirements — see init-ci-scaffold, ci-external-analyzer-support,
+# and gaze-init-ci-node-scaffolded-workflow-up):
 #   payload-compaction: PC-FR-001..100
 #   v2-module-identity: MI-FR-001..100
 <!-- Allocation: SC-FR-001..050 for this change.
      Future scaffold changes reserve 051..100.
-     No sibling capability is touched by this change. -->
+     This delta extends the ci-scaffolding capability; no other
+     capability is touched by this change. -->
 
 ## ADDED Requirements
 
@@ -106,19 +110,29 @@ the detected runner. The Bun template MUST set up Bun via
 `oven-sh/setup-bun`, install dependencies with
 `bun install --frozen-lockfile`, and run
 `bun test --coverage --coverage-reporter=lcov`. The node:test
-template MUST run:
+template MUST create the coverage directory and run:
 
-    node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
+    mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
 
-The default template MUST remain `npm ci` +
-`npm test -- --coverage`. The Bun and node:test templates MUST
-write `coverage/lcov.info`; the default template MUST write
-Istanbul coverage files under `coverage/` — in every case at the
-path the report job already stages and uploads. All variants
-MUST pin every GitHub Action by commit SHA with a version
-comment, and MUST preserve the shared workflow sections
+The `mkdir` is REQUIRED: Node's test runner opens the reporter
+destination as a write stream and does not create parent
+directories, so a fresh checkout would otherwise fail with ENOENT.
+(Bun's own lcov writer creates its output directory; only the
+node:test variant needs the explicit mkdir.) The default template
+MUST remain `npm ci` + `npm test -- --coverage`. The Bun and
+node:test templates MUST write `coverage/lcov.info`; the default
+template MUST write Istanbul coverage files under `coverage/` — in
+every case at the path the report job already stages and uploads.
+All variants MUST pin every GitHub Action by commit SHA with a
+version comment, and MUST preserve the shared workflow sections
 (triggers, permissions, concurrency, and the `gaze-ai-report`
-job).
+job). The report job's analyzer `setup:` input MUST match the
+variant's package manager: the Bun variant MUST pass
+`npm install && npm run build && npm link` (the report runner
+provides Node and npm, not Bun, and `npm ci` requires a
+`package-lock.json` a Bun-first project does not carry); the
+default and node:test variants MUST pass
+`npm ci && npm run build && npm link`.
 
 Allocation: SC-FR-002
 
@@ -136,7 +150,7 @@ Allocation: SC-FR-002
 - **WHEN** the CI workflow is generated
 - **THEN** it MUST contain the exact command:
 
-      node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
+      mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
 
 #### Scenario: Default workflow unchanged
 

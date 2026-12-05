@@ -323,7 +323,10 @@ artifact and the `OPENCODE_CONFIG_CONTENT` secret:
   paths) before upload, preserving the `coverage/` prefix in the artifact;
   caller passes `analyzer: gaze-analyzer-typescript`, `packages: ./src/...`,
   `node-version: "24"`, and `setup: npm ci && npm run build && npm link` so
-  the report job installs the analyzer on its own runner. Consumers
+  the report job installs the analyzer on its own runner (the Bun variant
+  passes `setup: npm install && npm run build && npm link` — the report
+  runner provides Node and npm, not Bun, and `npm ci` requires a
+  `package-lock.json` a Bun-first project does not carry). Consumers
   scaffolded on the broken v2.7.0 staging (a hidden `.gaze-artifact` directory
   in the workspace that uploaded nothing) should regenerate with
   `gaze init --ci --force` or hand-apply the staging change.
@@ -333,13 +336,18 @@ artifact and the `OPENCODE_CONFIG_CONTENT` secret:
   `bun test` in `scripts.test` and scaffolds `oven-sh/setup-bun` →
   `bun install --frozen-lockfile` → `bun test --coverage
   --coverage-reporter=lcov`. `node:test` is detected by `node --test` in
-  `scripts.test` and scaffolds `node --test --experimental-test-coverage
-  --test-reporter=lcov --test-reporter-destination=coverage/lcov.info`.
-  Everything else keeps `npm ci` → `npm test -- --coverage` for vitest/jest.
-  All variants write `coverage/lcov.info` (Bun's file has `SF` and `DA` but
-  no `FN`/`FNDA` records; node:test's has both) where the report job stages
-  it. Until the analyzer supports lcov, Bun and node:test variants produce
-  the right file but the report will be empty.
+  `scripts.test` and scaffolds `mkdir -p coverage && node --test
+  --experimental-test-coverage --test-reporter=lcov
+  --test-reporter-destination=coverage/lcov.info` (the mkdir is required:
+  Node's test runner opens the reporter destination as a write stream and
+  does not create parent directories, so a fresh checkout would otherwise
+  fail with ENOENT). Everything else keeps `npm ci` →
+  `npm test -- --coverage` for vitest/jest. Bun and node:test write
+  `coverage/lcov.info` (Bun's file has `SF` and `DA` but no `FN`/`FNDA`
+  records; node:test's has both) where the report job stages it — the
+  default vitest/jest template writes Istanbul coverage files under
+  `coverage/` instead. Until the analyzer supports lcov, Bun and node:test
+  variants produce the right file but the report will be empty.
 - **Python** (`pyproject.toml` present, no `go.mod`/`package.json`): checkout → `setup-python` (3.12) → `pip install -e . && pip install pytest pytest-cov` → `pytest --cov` → upload `coverage.xml`; caller passes `analyzer: gaze-analyzer-python`, `packages: ./src/...`, `python-version: "3.12"`, and `setup: pip install -e .` so the report job installs the analyzer on its own runner
 
 The `uses:` pin is resolved from the running gaze binary's version
