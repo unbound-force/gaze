@@ -109,13 +109,35 @@ tests. Template rendering will be golden-file tested per
 runner, and scaffold integration will be covered by existing
 and new e2e cases. No external service is required.
 
-Coverage ratchet (Constitution Principle IV): every function
-added or extended by this change — `detectNodeRunner`,
+Coverage evidence (Constitution Principle IV): every function added
+or extended by this change — `detectNodeRunner`,
 `readPackageJSONTestScript`, `parseJSON`,
 `ciTemplatePathForNodeRunner`, `completeCIContext`, and
-`renderCIWorkflowTemplateForVariant` — is measured at 100.0%
-line coverage by `go tool cover -func` (reproducible via
+`renderCIWorkflowTemplateForVariant` — measured at 100.0% line
+coverage by `go tool cover -func` (reproducible via
 `go test -race -count=1 -short -coverprofile` on
-`./internal/scaffold/`). That measured floor is the ratchet:
-a future change that drops any of these functions below
-100.0% line coverage is a test failure, not a warning.
+`./internal/scaffold/`). This is recorded evidence of the shipped
+test depth, not an enforced gate: no CI step parses per-function
+line coverage, and the repository's enforced ratchets are the
+module-level Gaze gates (CRAPload, GazeCRAPload, average contract
+coverage). The regression protection for these functions is
+behavioral: `TestDetectNodeRunner` (the SC-FR-001 scenario matrix —
+lockfiles, script substrings with each disjunct isolated,
+non-string `scripts.test`, literal-data metacharacters,
+precedence, malformed JSON), the per-variant golden-file
+byte-identity tests, the `VariantYAMLStructure` table (YAML
+validity, pinned action SHAs, report-only with-block shape, shared
+fields — one row per Node runner variant and Python), the executed
+staging contract (run verbatim for every Node runner variant), and
+the e2e variant-scaffolding subtests (including malformed
+`package.json` scaffolding successfully).
+
+Contract coverage (checklist item 4): the change's observable side
+effect is the CI workflow file write. The tests above assert on
+the generated workflow's content — runner-specific install/test
+commands, pinned action SHAs, `coverage/lcov.info` versus Istanbul
+artifact paths, comment-only threshold inputs, and the shared
+workflow sections — which is the contract coverage for this
+change; the `VariantPinParity` test additionally ties the
+templates' action pins to the reusable workflow they call, a
+contract golden files cannot express.

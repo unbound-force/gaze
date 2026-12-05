@@ -1015,9 +1015,11 @@ func TestDetectCIVariant(t *testing.T) {
 
 // TestDetectNodeRunner exercises the Node runner detection matrix
 // (node-ci-runner-coverage, SC-FR-001): Bun by lockfiles bun.lockb,
-// bun.lock, bunfig.toml, and by scripts.test containing bun test,
-// node:test by node --test, default fallthrough, precedence, and
-// malformed package.json handling.
+// bun.lock, bunfig.toml, and by scripts.test containing bun test or
+// bun --bun, node:test by node --test, default fallthrough,
+// precedence, malformed package.json handling, non-string
+// scripts.test, and scripts.test matched as literal data (shell
+// metacharacters never interpreted or executed).
 func TestDetectNodeRunner(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -1029,6 +1031,16 @@ func TestDetectNodeRunner(t *testing.T) {
 		{name: "bunfig.toml selects bun", files: map[string]string{"package.json": `{}`, "bunfig.toml": ""}, want: nodeRunnerBun},
 		{name: "bun test in scripts selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun test"}}`}, want: nodeRunnerBun},
 		{name: "bun --bun in scripts selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun --bun test"}}`}, want: nodeRunnerBun},
+		// Isolates the bun --bun disjunct: "bun --bun run check" does
+		// not contain the substring "bun test", so deleting the
+		// `bun --bun` check would fail this row (SC-FR-001).
+		{name: "bun --bun alone selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun --bun run check"}}`}, want: nodeRunnerBun},
+		// SC-FR-001 literal-data scenario: metacharacters and embedded
+		// commands are matched as a literal substring only, never
+		// interpreted or executed (the row passing at all proves no
+		// execution — an executed "rm -rf /" would fail the test run).
+		{name: "literal data with metacharacters selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun test; rm -rf /"}}`}, want: nodeRunnerBun},
+		{name: "literal data with metacharacters selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test; echo $(whoami)"}}`}, want: nodeRunnerNodeTest},
 		{name: "node --test selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`}, want: nodeRunnerNodeTest},
 		{name: "default vitest", files: map[string]string{"package.json": `{"scripts":{"test":"vitest run"}}`}, want: nodeRunnerDefault},
 		{name: "default jest", files: map[string]string{"package.json": `{"scripts":{"test":"jest"}}`}, want: nodeRunnerDefault},
@@ -1038,6 +1050,12 @@ func TestDetectNodeRunner(t *testing.T) {
 		{name: "malformed package.json defaults", files: map[string]string{"package.json": `{not json`}, want: nodeRunnerDefault},
 		{name: "empty scripts defaults", files: map[string]string{"package.json": `{"scripts":{}}`}, want: nodeRunnerDefault},
 		{name: "no test script defaults", files: map[string]string{"package.json": `{"name":"app"}`}, want: nodeRunnerDefault},
+		// SC-FR-001 non-string half: scripts.test carries a non-string
+		// JSON value, so readPackageJSONTestScript's v.(string)
+		// fallthrough branch must execute and return the default
+		// runner without error.
+		{name: "non-string test script defaults", files: map[string]string{"package.json": `{"scripts":{"test":123}}`}, want: nodeRunnerDefault},
+		{name: "boolean test script defaults", files: map[string]string{"package.json": `{"scripts":{"test":true}}`}, want: nodeRunnerDefault},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1131,65 +1149,106 @@ func workflowStep(t *testing.T, job map[string]any, name string) map[string]any 
 }
 
 // TestRenderCIWorkflowTemplate_VariantYAMLStructure verifies the
-// rendered Node and Python caller workflows parse as YAML and carry
-// the ci-scaffolding spec's structural contract: least-privilege
-// permissions at both levels, CI-012 concurrency, the variant's
-// self-contained test job (toolchain setup pinned to the substituted
-// version, install, coverage run, upload), and the
-// reusable-workflow call passing analyzer, packages, and the variant
-// toolchain input with thresholds commented out. The golden-file
-// comparison rides along through renderVariantTemplate.
+// rendered Node (default, Bun, node:test) and Python caller workflows
+// parse as YAML and carry the ci-scaffolding spec's structural
+// contract: least-privilege permissions at both levels, CI-012
+// concurrency, the variant's self-contained test job (toolchain
+// setup pinned to the substituted version — or deliberately
+// unpinned for Bun, which tracks the latest release — install,
+// coverage run, upload), and the reusable-workflow call passing
+// analyzer, packages, and the variant toolchain input with
+// thresholds commented out (SC-FR-003 report-only shape). The
+// golden-file comparison rides along through renderVariantTemplate.
 func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 	tests := []struct {
-		name           string
-		templatePath   string
-		goldenPath     string
-		ci             ciContext
-		analyzer       string
-		setupStep      string
-		setupUses      string
-		versionInput   string
-		testJobVersion string // quoted string in the test job's with block
-		withVersion    string // quoted string in the report job's with block (the fmt.Sprint comparison is quoting-agnostic)
-		installRun     string
-		testRun        string
-		stageRun       string // coverage staging step; empty = no staging step
-		uploadPath     string
-		setupInput     string // analyzer-install snippet passed via `setup:`
+		name              string
+		templatePath      string
+		goldenPath        string
+		ci                ciContext
+		analyzer          string
+		setupStep         string
+		setupUses         string
+		versionInput      string
+		setupVersionInput string // empty = the setup step pins no tool version (bun tracks the latest)
+		testJobVersion    string // quoted string in the test job's with block
+		withVersion       string // quoted string in the report job's with block (the fmt.Sprint comparison is quoting-agnostic)
+		installRun        string
+		testRun           string
+		stageRun          string // coverage staging step; empty = no staging step
+		uploadPath        string
+		setupInput        string // analyzer-install snippet passed via `setup:`
 	}{
 		{
-			name:           "node",
-			templatePath:   ciWorkflowNodeTemplatePath,
-			goldenPath:     filepath.Join("testdata", "golden-gaze-ai-report-node.yml"),
-			ci:             ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode},
-			analyzer:       "gaze-analyzer-typescript",
-			setupStep:      "Set up Node",
-			setupUses:      "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
-			versionInput:   "node-version",
-			testJobVersion: "24",
-			withVersion:    "24",
-			installRun:     "npm ci",
-			testRun:        "npm test -- --coverage",
-			stageRun:       "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
-			uploadPath:     "${{ runner.temp }}/gaze-artifact",
-			setupInput:     "npm ci && npm run build && npm link",
+			name:              "node",
+			templatePath:      ciWorkflowNodeTemplatePath,
+			goldenPath:        filepath.Join("testdata", "golden-gaze-ai-report-node.yml"),
+			ci:                ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode},
+			analyzer:          "gaze-analyzer-typescript",
+			setupStep:         "Set up Node",
+			setupUses:         "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+			versionInput:      "node-version",
+			setupVersionInput: "node-version",
+			testJobVersion:    "24",
+			withVersion:       "24",
+			installRun:        "npm ci",
+			testRun:           "npm test -- --coverage",
+			stageRun:          "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
+			uploadPath:        "${{ runner.temp }}/gaze-artifact",
+			setupInput:        "npm ci && npm run build && npm link",
 		},
 		{
-			name:           "python",
-			templatePath:   ciWorkflowPythonTemplatePath,
-			goldenPath:     filepath.Join("testdata", "golden-gaze-ai-report-python.yml"),
-			ci:             ciContext{gazeVersion: goldenGazeVersion, pythonVersion: defaultPythonVersion, variant: ciVariantPython},
-			analyzer:       "gaze-analyzer-python",
-			setupStep:      "Set up Python",
-			setupUses:      "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
-			versionInput:   "python-version",
-			testJobVersion: "3.12",
-			withVersion:    "3.12",
-			installRun:     "pip install -e . && pip install pytest pytest-cov",
-			testRun:        "pytest --cov --cov-report=xml --cov-report=term",
-			stageRun:       "", // coverage.xml is a single file: no LCA stripping to compensate for
-			uploadPath:     "coverage.xml",
-			setupInput:     "pip install -e .",
+			name:              "node-bun",
+			templatePath:      ciWorkflowNodeBunTemplatePath,
+			goldenPath:        filepath.Join("testdata", "golden-gaze-ai-report-node-bun.yml"),
+			ci:                ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode, nodeRunner: nodeRunnerBun},
+			analyzer:          "gaze-analyzer-typescript",
+			setupStep:         "Set up Bun",
+			setupUses:         "oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76",
+			versionInput:      "node-version",
+			setupVersionInput: "", // setup-bun installs the latest release by design
+			testJobVersion:    "",
+			withVersion:       "24",
+			installRun:        "bun install --frozen-lockfile",
+			testRun:           "bun test --coverage --coverage-reporter=lcov",
+			stageRun:          "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
+			uploadPath:        "${{ runner.temp }}/gaze-artifact",
+			setupInput:        "npm ci && npm run build && npm link",
+		},
+		{
+			name:              "node-test",
+			templatePath:      ciWorkflowNodeTestTemplatePath,
+			goldenPath:        filepath.Join("testdata", "golden-gaze-ai-report-node-test.yml"),
+			ci:                ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode, nodeRunner: nodeRunnerNodeTest},
+			analyzer:          "gaze-analyzer-typescript",
+			setupStep:         "Set up Node",
+			setupUses:         "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+			versionInput:      "node-version",
+			setupVersionInput: "node-version",
+			testJobVersion:    "24",
+			withVersion:       "24",
+			installRun:        "npm ci",
+			testRun:           "node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
+			stageRun:          "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
+			uploadPath:        "${{ runner.temp }}/gaze-artifact",
+			setupInput:        "npm ci && npm run build && npm link",
+		},
+		{
+			name:              "python",
+			templatePath:      ciWorkflowPythonTemplatePath,
+			goldenPath:        filepath.Join("testdata", "golden-gaze-ai-report-python.yml"),
+			ci:                ciContext{gazeVersion: goldenGazeVersion, pythonVersion: defaultPythonVersion, variant: ciVariantPython},
+			analyzer:          "gaze-analyzer-python",
+			setupStep:         "Set up Python",
+			setupUses:         "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+			versionInput:      "python-version",
+			setupVersionInput: "python-version",
+			testJobVersion:    "3.12",
+			withVersion:       "3.12",
+			installRun:        "pip install -e . && pip install pytest pytest-cov",
+			testRun:           "pytest --cov --cov-report=xml --cov-report=term",
+			stageRun:          "", // coverage.xml is a single file: no LCA stripping to compensate for
+			uploadPath:        "coverage.xml",
+			setupInput:        "pip install -e .",
 		},
 	}
 
@@ -1244,9 +1303,17 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 			if setup["uses"] != tt.setupUses {
 				t.Errorf("%s setup step uses = %v, want %s", tt.name, setup["uses"], tt.setupUses)
 			}
-			setupWith, ok := setup["with"].(map[string]any)
-			if !ok || fmt.Sprint(setupWith[tt.versionInput]) != tt.testJobVersion {
-				t.Errorf("%s setup step with[%s] = %v, want %q", tt.name, tt.versionInput, setup["with"], tt.testJobVersion)
+			// The test job's toolchain setup pins its version via a with
+			// block (node-version/python-version) — except the Bun
+			// variant, whose setup-bun deliberately tracks the latest
+			// release and must not pin one.
+			if tt.setupVersionInput != "" {
+				setupWith, ok := setup["with"].(map[string]any)
+				if !ok || fmt.Sprint(setupWith[tt.setupVersionInput]) != tt.testJobVersion {
+					t.Errorf("%s setup step with[%s] = %v, want %q", tt.name, tt.setupVersionInput, setup["with"], tt.testJobVersion)
+				}
+			} else if _, hasWith := setup["with"]; hasWith {
+				t.Errorf("%s setup step must not pin a tool version (bun tracks the latest release): %v", tt.name, setup["with"])
 			}
 			if got := workflowStep(t, testJob, "Install dependencies")["run"]; got != tt.installRun {
 				t.Errorf("%s install step run = %v, want %q", tt.name, got, tt.installRun)
@@ -1339,10 +1406,12 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 }
 
 // TestNodeWorkflow_StagedUploadContract guards the Node caller
-// workflow's staged-upload fix for issue #446 by executing the real
-// staging command instead of pinning strings: it renders the Node
-// template, parses it as YAML, extracts the staging step's run command
-// and the upload step's path, resolves the upload path's
+// workflows' staged-upload fix for issue #446 by executing the real
+// staging command instead of pinning strings: it renders each Node
+// runner variant's template (default, Bun, node:test — all three
+// stage the coverage directory identically), parses it as YAML,
+// extracts the staging step's run command and the upload step's
+// path, resolves the upload path's
 // ${{ runner.temp }} expression against a temp dir, points RUNNER_TEMP
 // at the same dir, and runs the staging command in a synthetic
 // workspace via sh -c. The guard passes only when the staged coverage
@@ -1354,121 +1423,133 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 // testing.Short() guard: the regression must execute end-to-end in the
 // standard -short suite.
 func TestNodeWorkflow_StagedUploadContract(t *testing.T) {
-	rendered := renderVariantTemplate(t, ciWorkflowNodeTemplatePath,
-		filepath.Join("testdata", "golden-gaze-ai-report-node.yml"),
-		ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode})
+	variants := []struct {
+		name         string
+		templatePath string
+		goldenPath   string
+		ci           ciContext
+	}{
+		{name: "node", templatePath: ciWorkflowNodeTemplatePath, goldenPath: filepath.Join("testdata", "golden-gaze-ai-report-node.yml"), ci: ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode}},
+		{name: "node-bun", templatePath: ciWorkflowNodeBunTemplatePath, goldenPath: filepath.Join("testdata", "golden-gaze-ai-report-node-bun.yml"), ci: ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode, nodeRunner: nodeRunnerBun}},
+		{name: "node-test", templatePath: ciWorkflowNodeTestTemplatePath, goldenPath: filepath.Join("testdata", "golden-gaze-ai-report-node-test.yml"), ci: ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode, nodeRunner: nodeRunnerNodeTest}},
+	}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			rendered := renderVariantTemplate(t, v.templatePath, v.goldenPath, v.ci)
 
-	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
-		t.Fatalf("rendered Node workflow does not parse as YAML: %v", err)
-	}
-	jobs, ok := doc["jobs"].(map[string]any)
-	if !ok {
-		t.Fatalf("jobs missing or not a mapping: %v", doc["jobs"])
-	}
-	testJob, ok := jobs["test"].(map[string]any)
-	if !ok {
-		t.Fatalf("test job missing: %v", jobs)
-	}
-	stage := workflowStep(t, testJob, "Stage coverage for upload")
-	stageRun, ok := stage["run"].(string)
-	if !ok {
-		t.Fatalf("staging step has no run command: %v", stage)
-	}
-	upload := workflowStep(t, testJob, "Upload coverage")
-	uploadWith, ok := upload["with"].(map[string]any)
-	if !ok {
-		t.Fatalf("upload step with block missing: %v", upload["with"])
-	}
-	uploadPath, ok := uploadWith["path"].(string)
-	if !ok {
-		t.Fatalf("upload step path missing or not a string: %v", uploadWith["path"])
-	}
+			var doc map[string]any
+			if err := yaml.Unmarshal([]byte(rendered), &doc); err != nil {
+				t.Fatalf("rendered %s workflow does not parse as YAML: %v", v.name, err)
+			}
+			jobs, ok := doc["jobs"].(map[string]any)
+			if !ok {
+				t.Fatalf("jobs missing or not a mapping: %v", doc["jobs"])
+			}
+			testJob, ok := jobs["test"].(map[string]any)
+			if !ok {
+				t.Fatalf("test job missing: %v", jobs)
+			}
+			stage := workflowStep(t, testJob, "Stage coverage for upload")
+			stageRun, ok := stage["run"].(string)
+			if !ok {
+				t.Fatalf("staging step has no run command: %v", stage)
+			}
+			upload := workflowStep(t, testJob, "Upload coverage")
+			uploadWith, ok := upload["with"].(map[string]any)
+			if !ok {
+				t.Fatalf("upload step with block missing: %v", upload["with"])
+			}
+			uploadPath, ok := uploadWith["path"].(string)
+			if !ok {
+				t.Fatalf("upload step path missing or not a string: %v", uploadWith["path"])
+			}
 
-	// Resolve the workflow expression against a concrete runner-temp
-	// dir. The substitution is expression resolution rather than path
-	// construction, so string replacement is the right tool here; every
-	// path built from the result goes through filepath.Join.
-	runnerTemp := t.TempDir()
-	resolvedUploadPath := strings.ReplaceAll(uploadPath, "${{ runner.temp }}", runnerTemp)
-	if !filepath.IsAbs(resolvedUploadPath) {
-		t.Fatalf("resolved upload path %q is not absolute — upload path %q no longer resolves against the ${{ runner.temp }} expression", resolvedUploadPath, uploadPath)
-	}
+			// Resolve the workflow expression against a concrete runner-temp
+			// dir. The substitution is expression resolution rather than path
+			// construction, so string replacement is the right tool here; every
+			// path built from the result goes through filepath.Join.
+			runnerTemp := t.TempDir()
+			resolvedUploadPath := strings.ReplaceAll(uploadPath, "${{ runner.temp }}", runnerTemp)
+			if !filepath.IsAbs(resolvedUploadPath) {
+				t.Fatalf("resolved upload path %q is not absolute — upload path %q no longer resolves against the ${{ runner.temp }} expression", resolvedUploadPath, uploadPath)
+			}
 
-	// actions/upload-artifact v4.4.0+ excludes hidden files and
-	// directories from uploads by default (include-hidden-files: false),
-	// so a dot-prefixed path component makes the upload match no files —
-	// the pre-fix workflow staged coverage under the workspace's hidden
-	// .gaze-artifact directory and its upload failed exactly this way
-	// (issue #446). The IsAbs guard above catches the relative pre-fix
-	// shape; this check catches a hidden component surviving on an
-	// absolute path. Only the portion below the runner-temp root is
-	// scanned (review advisory, test-isolation): the template controls
-	// just that suffix, while the root itself is provided by the runner
-	// environment and is outside the template's control — a test TMPDIR
-	// under ~/.cache would otherwise false-positive on its ".cache"
-	// component, which the template can neither cause nor fix. No
-	// template-controlled component may begin with ".".
-	templateControlledPath := strings.TrimPrefix(resolvedUploadPath, runnerTemp)
-	for _, component := range strings.Split(templateControlledPath, string(filepath.Separator)) {
-		if component != "" && strings.HasPrefix(component, ".") {
-			t.Fatalf("resolved upload path %q has dot-prefixed component %q — actions/upload-artifact v4.4.0+ excludes hidden paths by default (include-hidden-files: false), so the upload would match no files (issue #446)", resolvedUploadPath, component)
-		}
-	}
+			// actions/upload-artifact v4.4.0+ excludes hidden files and
+			// directories from uploads by default (include-hidden-files: false),
+			// so a dot-prefixed path component makes the upload match no files —
+			// the pre-fix workflow staged coverage under the workspace's hidden
+			// .gaze-artifact directory and its upload failed exactly this way
+			// (issue #446). The IsAbs guard above catches the relative pre-fix
+			// shape; this check catches a hidden component surviving on an
+			// absolute path. Only the portion below the runner-temp root is
+			// scanned (review advisory, test-isolation): the template controls
+			// just that suffix, while the root itself is provided by the runner
+			// environment and is outside the template's control — a test TMPDIR
+			// under ~/.cache would otherwise false-positive on its ".cache"
+			// component, which the template can neither cause nor fix. No
+			// template-controlled component may begin with ".".
+			templateControlledPath := strings.TrimPrefix(resolvedUploadPath, runnerTemp)
+			for _, component := range strings.Split(templateControlledPath, string(filepath.Separator)) {
+				if component != "" && strings.HasPrefix(component, ".") {
+					t.Fatalf("resolved upload path %q has dot-prefixed component %q — actions/upload-artifact v4.4.0+ excludes hidden paths by default (include-hidden-files: false), so the upload would match no files (issue #446)", resolvedUploadPath, component)
+				}
+			}
 
-	// The staging command addresses the staging root through the
-	// RUNNER_TEMP environment variable while the upload step addresses
-	// it through the runner.temp expression: both must land on the same
-	// directory for the staged tree to reach the upload.
-	t.Setenv("RUNNER_TEMP", runnerTemp)
+			// The staging command addresses the staging root through the
+			// RUNNER_TEMP environment variable while the upload step addresses
+			// it through the runner.temp expression: both must land on the same
+			// directory for the staged tree to reach the upload.
+			t.Setenv("RUNNER_TEMP", runnerTemp)
 
-	// Synthetic workspace standing in for the checked-out repository
-	// after the "Test with coverage" step: a coverage/ directory holding
-	// the coverage-final.json the analyzer's download step expects at
-	// the conventional prefixed path.
-	workspace := t.TempDir()
-	coverageDir := filepath.Join(workspace, "coverage")
-	if err := os.MkdirAll(coverageDir, 0o755); err != nil {
-		t.Fatalf("creating synthetic coverage dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(coverageDir, "coverage-final.json"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatalf("creating synthetic coverage-final.json: %v", err)
-	}
+			// Synthetic workspace standing in for the checked-out repository
+			// after the "Test with coverage" step: a coverage/ directory holding
+			// the coverage-final.json the analyzer's download step expects at
+			// the conventional prefixed path.
+			workspace := t.TempDir()
+			coverageDir := filepath.Join(workspace, "coverage")
+			if err := os.MkdirAll(coverageDir, 0o755); err != nil {
+				t.Fatalf("creating synthetic coverage dir: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(coverageDir, "coverage-final.json"), []byte("{}\n"), 0o644); err != nil {
+				t.Fatalf("creating synthetic coverage-final.json: %v", err)
+			}
 
-	// Execute the scaffolded staging command verbatim from the
-	// workspace, exactly as the runner step would.
-	cmd := exec.Command("sh", "-c", stageRun)
-	cmd.Dir = workspace
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("executing staging command %q in %s: %v\noutput:\n%s", stageRun, workspace, err, out)
-	}
+			// Execute the scaffolded staging command verbatim from the
+			// workspace, exactly as the runner step would.
+			cmd := exec.Command("sh", "-c", stageRun)
+			cmd.Dir = workspace
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("executing staging command %q in %s: %v\noutput:\n%s", stageRun, workspace, err, out)
+			}
 
-	// The contract: the staged file exists at the resolved upload path
-	// with the coverage/ prefix preserved. upload-artifact strips the
-	// least common ancestor of the upload path, so an unprefixed copy
-	// would leave coverage-final.json at the artifact root where the
-	// analyzer does not look for it.
-	staged := filepath.Join(resolvedUploadPath, "coverage", "coverage-final.json")
-	if _, err := os.Stat(staged); err != nil {
-		t.Errorf("staged coverage file %s not found after executing staging command %q (upload path %q): %v", staged, stageRun, uploadPath, err)
-	}
+			// The contract: the staged file exists at the resolved upload path
+			// with the coverage/ prefix preserved. upload-artifact strips the
+			// least common ancestor of the upload path, so an unprefixed copy
+			// would leave coverage-final.json at the artifact root where the
+			// analyzer does not look for it.
+			staged := filepath.Join(resolvedUploadPath, "coverage", "coverage-final.json")
+			if _, err := os.Stat(staged); err != nil {
+				t.Errorf("staged coverage file %s not found after executing staging command %q (upload path %q): %v", staged, stageRun, uploadPath, err)
+			}
 
-	// Design D1's negative half, asserted per the review advisory
-	// (test-coverage): staging must leave nothing transient in the
-	// scaffolded repository's tree. Enumerate the workspace's top level
-	// and require exactly the synthetic input: any workspace-side copy
-	// the template could regress to — .gaze-artifact, gaze-artifact, or
-	// any other name — fails here, not just the historical hidden one.
-	entries, err := os.ReadDir(workspace)
-	if err != nil {
-		t.Fatalf("reading workspace %s after staging: %v", workspace, err)
-	}
-	got := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		got = append(got, entry.Name())
-	}
-	if len(got) != 1 || got[0] != "coverage" {
-		t.Errorf("staging left transient state in the workspace: top-level entries after staging are %v, want exactly [coverage] (design D1: nothing transient may land in the scaffolded repository's tree)", got)
+			// Design D1's negative half, asserted per the review advisory
+			// (test-coverage): staging must leave nothing transient in the
+			// scaffolded repository's tree. Enumerate the workspace's top level
+			// and require exactly the synthetic input: any workspace-side copy
+			// the template could regress to — .gaze-artifact, gaze-artifact, or
+			// any other name — fails here, not just the historical hidden one.
+			entries, err := os.ReadDir(workspace)
+			if err != nil {
+				t.Fatalf("reading workspace %s after staging: %v", workspace, err)
+			}
+			got := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				got = append(got, entry.Name())
+			}
+			if len(got) != 1 || got[0] != "coverage" {
+				t.Errorf("staging left transient state in the workspace: top-level entries after staging are %v, want exactly [coverage] (design D1: nothing transient may land in the scaffolded repository's tree)", got)
+			}
+		})
 	}
 }
 
@@ -1510,6 +1591,11 @@ func TestCIWorkflowTemplate_VariantPinParity(t *testing.T) {
 		setupStep string
 	}{
 		{name: "node", path: ciWorkflowNodeTemplatePath, setupStep: "Set up Node"},
+		// The node:test variant embeds the same setup-node pin as the
+		// default Node template, so it is rotation-tied to the
+		// reusable workflow through the same step (node-ci-runner-coverage
+		// review finding: golden files alone would keep a stale pin green).
+		{name: "node-test", path: ciWorkflowNodeTestTemplatePath, setupStep: "Set up Node"},
 		{name: "python", path: ciWorkflowPythonTemplatePath, setupStep: "Set up Python"},
 	}
 	for _, tt := range templates {
@@ -1530,6 +1616,22 @@ func TestCIWorkflowTemplate_VariantPinParity(t *testing.T) {
 				t.Errorf("%s template's %s pin %q does not match the reusable workflow's — rotate both together", tt.name, tt.setupStep, wantPin)
 			}
 		})
+	}
+
+	// The Bun runner's setup action has no counterpart step in the
+	// reusable workflow (setup-bun replaces setup-node in the test
+	// job only), so its guard is pinning discipline rather than
+	// parity: the reference must carry a 40-hex commit SHA — never a
+	// floating tag — and the reusable-workflow pin must match the
+	// other templates'.
+	bunTemplate, err := assets.ReadFile(ciWorkflowNodeBunTemplatePath)
+	if err != nil {
+		t.Fatalf("reading embedded bun template: %v", err)
+	}
+	if s := string(bunTemplate); !strings.Contains(s, wantUses) {
+		t.Error("node-bun template must reference the reusable workflow via the same placeholder pin")
+	} else if !regexp.MustCompile(`oven-sh/setup-bun@[0-9a-f]{40}`).MatchString(s) {
+		t.Error("node-bun template's oven-sh/setup-bun pin must be a 40-hex commit SHA, not a floating tag")
 	}
 
 	goTemplate, err := assets.ReadFile(ciWorkflowTemplatePath)
@@ -1724,6 +1826,30 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 		}
 		if strings.Contains(s, "oven-sh/setup-bun") || strings.Contains(s, "node --test --experimental-test-coverage") {
 			t.Errorf("default workflow must not contain bun or node:test steps:\n%s", s)
+		}
+	})
+
+	// SC-FR-001's "and scaffolding MUST succeed" half at Run level: a
+	// malformed package.json falls detection through to the default
+	// runner without failing the scaffold (the unit-level matrix covers
+	// detection; this proves the end-to-end contract).
+	t.Run("malformed package.json scaffolds the default workflow", func(t *testing.T) {
+		dir := t.TempDir()
+		writeMarker(t, dir, "package.json", "{not json\n")
+		var buf bytes.Buffer
+		result, err := Run(Options{TargetDir: dir, Version: "v2.7.0", CI: true, Stdout: &buf})
+		if err != nil {
+			t.Fatalf("Run() returned error: %v", err)
+		}
+		if len(result.Created) != 10 {
+			t.Fatalf("expected 10 created files (9 .opencode/ + workflow), got %d: %v", len(result.Created), result.Created)
+		}
+		content, err := os.ReadFile(ciWorkflowDiskPath(dir))
+		if err != nil {
+			t.Fatalf("reading generated workflow: %v", err)
+		}
+		if s := string(content); !strings.Contains(s, "npm test -- --coverage") {
+			t.Errorf("malformed package.json must fall through to the default workflow, missing %q:\n%s", "npm test -- --coverage", s)
 		}
 	})
 
