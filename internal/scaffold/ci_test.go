@@ -1212,7 +1212,7 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 			testRun:           "bun test --coverage --coverage-reporter=lcov",
 			stageRun:          "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
 			uploadPath:        "${{ runner.temp }}/gaze-artifact",
-			setupInput:        "npm ci && npm run build && npm link",
+			setupInput:        "npm install && npm run build && npm link",
 		},
 		{
 			name:              "node-test",
@@ -1227,7 +1227,7 @@ func TestRenderCIWorkflowTemplate_VariantYAMLStructure(t *testing.T) {
 			testJobVersion:    "24",
 			withVersion:       "24",
 			installRun:        "npm ci",
-			testRun:           "node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
+			testRun:           "mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
 			stageRun:          "mkdir -p \"$RUNNER_TEMP/gaze-artifact\" && cp -r coverage \"$RUNNER_TEMP/gaze-artifact/\"",
 			uploadPath:        "${{ runner.temp }}/gaze-artifact",
 			setupInput:        "npm ci && npm run build && npm link",
@@ -1767,6 +1767,10 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 			"oven-sh/setup-bun",
 			"bun install --frozen-lockfile",
 			"bun test --coverage --coverage-reporter=lcov",
+			// The report runner provides Node and npm, not Bun, and npm ci
+			// requires a package-lock.json a Bun-first project does not
+			// carry — the report-job setup input must use npm install.
+			"setup: npm install && npm run build && npm link",
 		} {
 			if !strings.Contains(s, want) {
 				t.Errorf("bun workflow missing %q:\n%s", want, s)
@@ -1794,7 +1798,7 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 		}
 		s := string(content)
 		for _, want := range []string{
-			"node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
+			"mkdir -p coverage && node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
 		} {
 			if !strings.Contains(s, want) {
 				t.Errorf("node:test workflow missing %q:\n%s", want, s)
