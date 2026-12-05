@@ -1,0 +1,110 @@
+# Why
+
+`gaze init --ci` writes one Node test step, `npm test -- --coverage`
+(`internal/scaffold/assets/ci/gaze-ai-report-node.yml`).
+That works only for vitest or jest. Most TypeScript repos Gaze
+reports on use `bun:test` or `node:test`, and neither writes
+coverage from `npm test -- --coverage`.
+
+The jflowers/opencode-* plugins show the spread: 5 of 7 use
+`bun:test`, one uses `node:test`, and one uses vitest.
+
+The scaffolded workflow is the first CI file many adopters see.
+When its test step produces no coverage, the downstream
+`gaze report` job finds an empty report, and the adopter must
+debug a silent mismatch between their runner and the scaffold.
+
+# What Changes
+
+- Teach `gaze init --ci` to pick the Node test and coverage step
+  by detected test runner when the project is a Node project
+  (`package.json` present, `go.mod` absent).
+- Runner detection by filesystem and `package.json` signals:
+  `bun.lockb` / `bun.lock` / `bunfig.toml` or `bun test` in
+  `scripts.test` selects Bun; `node --test` in `scripts.test`
+  selects node:test; everything else keeps the current
+  vitest/jest step unchanged.
+- New runner-specific CI workflow templates that write
+  `coverage/lcov.info` at the path the report job already
+  uploads. Bun's output has root-relative `SF` paths and `DA`
+  line hits without `FN`/`FNDA` records; node:test's has both.
+- Analyzer input is out of scope here: reading-stone reads only
+  Istanbul `coverage/coverage-final.json` today. lcov support
+  is being specified in zero-dot-force/reading-stone. Until it
+  ships, Bun and node:test variants produce the same file the
+  future analyzer will consume, and the change documents that
+  dependency so adopters are not surprised by an empty report.
+
+# Capabilities
+
+## New Capabilities
+
+- `node-ci-runner-detection`: Detects the Node test runner from
+  project markers and `package.json` scripts when scaffolding
+  the CI workflow.
+- `node-ci-runner-templates`: Runner-specific CI workflow
+  templates for Bun and node:test that write `coverage/lcov.info`.
+
+## Modified Capabilities
+
+- `ci-scaffold-node`: Modified to select the CI workflow template
+  by detected runner instead of emitting a single Node template.
+  The Go and Python paths are unchanged.
+
+## Removed Capabilities
+
+None.
+
+# Impact
+
+- `internal/scaffold/`: runner detection helper, `ciContext`
+  extension, template selection, new embedded CI workflow
+  templates, and updated install/test rendering.
+- `internal/scaffold/assets/ci/`: two new templates and the
+  preserved default template.
+- `docs/guides/ci-integration.md` and `docs/reference/cli/init.md`:
+  Node CI scaffold documentation.
+- Tests: detection matrix, golden-file, and e2e scaffold coverage
+  for the new runners.
+
+# Constitution Alignment
+
+Assessed against the Unbound Force org constitution.
+
+## I. Autonomous Collaboration
+
+**Assessment**: PASS
+
+The change preserves artifact-based collaboration. The scaffold
+writes a self-contained caller workflow that other heroes
+consume through the checked-in file, not runtime coupling. No
+new inter-hero protocol is introduced.
+
+## II. Composability First
+
+**Assessment**: PASS
+
+The Node scaffold path remains independently usable. Go and
+Python scaffolding are untouched, and the new templates do not
+introduce mandatory dependencies on Bun or node:test. Existing
+Node projects that use vitest/jest see byte-identical output
+unless they opt into the new runners.
+
+## III. Observable Quality
+
+**Assessment**: PASS
+
+Generated workflows remain machine-parseable GitHub Actions
+YAML with deterministic output. The report job still uploads
+from the conventional `coverage/` path, so provenance of the
+coverage artifact is preserved across runner variants.
+
+## IV. Testability
+
+**Assessment**: PASS
+
+Runner detection will be a pure function of directory contents
+and `package.json` scripts, exercised by table-driven unit
+tests. Template rendering will be golden-file tested per
+runner, and scaffold integration will be covered by existing
+and new e2e cases. No external service is required.

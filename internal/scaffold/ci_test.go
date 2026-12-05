@@ -1013,6 +1013,47 @@ func TestDetectCIVariant(t *testing.T) {
 	}
 }
 
+// TestDetectNodeRunner exercises the Node runner detection matrix
+// (node-ci-runner-coverage, SC-FR-001): Bun by lockfiles bun.lockb,
+// bun.lock, bunfig.toml, and by scripts.test containing bun test,
+// node:test by node --test, default fallthrough, precedence, and
+// malformed package.json handling.
+func TestDetectNodeRunner(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  nodeRunner
+	}{
+		{name: "bun.lockb selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"jest"}}`, "bun.lockb": ""}, want: nodeRunnerBun},
+		{name: "bun.lock selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"vitest"}}`, "bun.lock": ""}, want: nodeRunnerBun},
+		{name: "bunfig.toml selects bun", files: map[string]string{"package.json": `{}`, "bunfig.toml": ""}, want: nodeRunnerBun},
+		{name: "bun test in scripts selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun test"}}`}, want: nodeRunnerBun},
+		{name: "bun --bun in scripts selects bun", files: map[string]string{"package.json": `{"scripts":{"test":"bun --bun test"}}`}, want: nodeRunnerBun},
+		{name: "node --test selects node-test", files: map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`}, want: nodeRunnerNodeTest},
+		{name: "default vitest", files: map[string]string{"package.json": `{"scripts":{"test":"vitest run"}}`}, want: nodeRunnerDefault},
+		{name: "default jest", files: map[string]string{"package.json": `{"scripts":{"test":"jest"}}`}, want: nodeRunnerDefault},
+		{name: "bun precedence over node --test", files: map[string]string{"package.json": `{"scripts":{"test":"bun test && node --test"}}`}, want: nodeRunnerBun},
+		{name: "lockfile precedence over node --test script", files: map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`, "bun.lockb": ""}, want: nodeRunnerBun},
+		{name: "missing package.json defaults", files: map[string]string{}, want: nodeRunnerDefault},
+		{name: "malformed package.json defaults", files: map[string]string{"package.json": `{not json`}, want: nodeRunnerDefault},
+		{name: "empty scripts defaults", files: map[string]string{"package.json": `{"scripts":{}}`}, want: nodeRunnerDefault},
+		{name: "no test script defaults", files: map[string]string{"package.json": `{"name":"app"}`}, want: nodeRunnerDefault},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+					t.Fatalf("creating %s: %v", name, err)
+				}
+			}
+			if got := detectNodeRunner(Options{TargetDir: dir}); got != tt.want {
+				t.Errorf("detectNodeRunner() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestRenderCIWorkflowTemplate_NodeGoldenFile verifies the rendered
 // Node caller workflow matches its committed golden file byte-for-byte
 // with all placeholders substituted and none remaining
@@ -1021,6 +1062,24 @@ func TestRenderCIWorkflowTemplate_NodeGoldenFile(t *testing.T) {
 	rendered := renderVariantTemplate(t, ciWorkflowNodeTemplatePath,
 		filepath.Join("testdata", "golden-gaze-ai-report-node.yml"),
 		ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode})
+	assertNoPlaceholders(t, rendered)
+}
+
+// TestRenderCIWorkflowTemplate_NodeBunGoldenFile verifies the Bun
+// caller workflow matches its committed golden file (node-ci-runner-coverage, SC-FR-002).
+func TestRenderCIWorkflowTemplate_NodeBunGoldenFile(t *testing.T) {
+	rendered := renderVariantTemplate(t, ciWorkflowNodeBunTemplatePath,
+		filepath.Join("testdata", "golden-gaze-ai-report-node-bun.yml"),
+		ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode, nodeRunner: nodeRunnerBun})
+	assertNoPlaceholders(t, rendered)
+}
+
+// TestRenderCIWorkflowTemplate_NodeTestGoldenFile verifies the
+// node:test caller workflow matches its committed golden file (node-ci-runner-coverage, SC-FR-002).
+func TestRenderCIWorkflowTemplate_NodeTestGoldenFile(t *testing.T) {
+	rendered := renderVariantTemplate(t, ciWorkflowNodeTestTemplatePath,
+		filepath.Join("testdata", "golden-gaze-ai-report-node-test.yml"),
+		ciContext{gazeVersion: goldenGazeVersion, nodeVersion: defaultNodeVersion, variant: ciVariantNode, nodeRunner: nodeRunnerNodeTest})
 	assertNoPlaceholders(t, rendered)
 }
 
@@ -1580,6 +1639,91 @@ func TestRun_CI_VariantScaffolding(t *testing.T) {
 		}
 		if output := buf.String(); !strings.Contains(output, "gaze report ./src/... --analyzer=gaze-analyzer-python --format=json") {
 			t.Errorf("CI next steps must carry the analyzer report command, got:\n%s", output)
+		}
+	})
+
+	t.Run("node runner bun picks bun template", func(t *testing.T) {
+		dir := t.TempDir()
+		writeMarker(t, dir, "package.json", "{\"scripts\":{\"test\":\"bun test\"}}\n")
+		if err := os.WriteFile(filepath.Join(dir, "bun.lockb"), []byte{}, 0o644); err != nil {
+			t.Fatalf("creating bun.lockb: %v", err)
+		}
+		var buf bytes.Buffer
+		result, err := Run(Options{TargetDir: dir, Version: "v2.7.0", CI: true, Stdout: &buf})
+		if err != nil {
+			t.Fatalf("Run() returned error: %v", err)
+		}
+		if len(result.Created) != 10 {
+			t.Fatalf("expected 10 created files (9 .opencode/ + workflow), got %d: %v", len(result.Created), result.Created)
+		}
+		content, err := os.ReadFile(ciWorkflowDiskPath(dir))
+		if err != nil {
+			t.Fatalf("reading generated workflow: %v", err)
+		}
+		s := string(content)
+		for _, want := range []string{
+			"oven-sh/setup-bun",
+			"bun install --frozen-lockfile",
+			"bun test --coverage --coverage-reporter=lcov",
+		} {
+			if !strings.Contains(s, want) {
+				t.Errorf("bun workflow missing %q:\n%s", want, s)
+			}
+		}
+		if strings.Contains(s, "npm test -- --coverage") || strings.Contains(s, "node --test --experimental-test-coverage") {
+			t.Errorf("bun workflow must not contain other runner steps:\n%s", s)
+		}
+	})
+
+	t.Run("node runner node:test picks node-test template", func(t *testing.T) {
+		dir := t.TempDir()
+		writeMarker(t, dir, "package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n")
+		var buf bytes.Buffer
+		result, err := Run(Options{TargetDir: dir, Version: "v2.7.0", CI: true, Stdout: &buf})
+		if err != nil {
+			t.Fatalf("Run() returned error: %v", err)
+		}
+		if len(result.Created) != 10 {
+			t.Fatalf("expected 10 created files (9 .opencode/ + workflow), got %d: %v", len(result.Created), result.Created)
+		}
+		content, err := os.ReadFile(ciWorkflowDiskPath(dir))
+		if err != nil {
+			t.Fatalf("reading generated workflow: %v", err)
+		}
+		s := string(content)
+		for _, want := range []string{
+			"node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
+		} {
+			if !strings.Contains(s, want) {
+				t.Errorf("node:test workflow missing %q:\n%s", want, s)
+			}
+		}
+		if strings.Contains(s, "bun test") || strings.Contains(s, "npm test -- --coverage") {
+			t.Errorf("node:test workflow must not contain other runner steps:\n%s", s)
+		}
+	})
+
+	t.Run("node runner default keeps npm test", func(t *testing.T) {
+		dir := t.TempDir()
+		writeMarker(t, dir, "package.json", "{\"scripts\":{\"test\":\"vitest run --coverage\"}}\n")
+		var buf bytes.Buffer
+		result, err := Run(Options{TargetDir: dir, Version: "v2.7.0", CI: true, Stdout: &buf})
+		if err != nil {
+			t.Fatalf("Run() returned error: %v", err)
+		}
+		if len(result.Created) != 10 {
+			t.Fatalf("expected 10 created files (9 .opencode/ + workflow), got %d: %v", len(result.Created), result.Created)
+		}
+		content, err := os.ReadFile(ciWorkflowDiskPath(dir))
+		if err != nil {
+			t.Fatalf("reading generated workflow: %v", err)
+		}
+		s := string(content)
+		if !strings.Contains(s, "npm test -- --coverage") {
+			t.Errorf("default workflow missing %q:\n%s", "npm test -- --coverage", s)
+		}
+		if strings.Contains(s, "oven-sh/setup-bun") || strings.Contains(s, "node --test --experimental-test-coverage") {
+			t.Errorf("default workflow must not contain bun or node:test steps:\n%s", s)
 		}
 	})
 

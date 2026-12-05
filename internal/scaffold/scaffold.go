@@ -9,6 +9,7 @@ package scaffold
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,8 @@ import (
 
 	"golang.org/x/mod/semver"
 )
+
+var jsonUnmarshal = json.Unmarshal
 
 //go:embed assets
 var assets embed.FS
@@ -414,6 +417,17 @@ const (
 	ciVariantPython ciVariant = "python"
 )
 
+// nodeRunner identifies which Node test runner the CI workflow
+// should target. It is a sub-variant of ciVariantNode (design D1):
+// detection runs only when the top-level variant is Node.
+type nodeRunner string
+
+const (
+	nodeRunnerDefault  nodeRunner = "default"
+	nodeRunnerBun      nodeRunner = "bun"
+	nodeRunnerNodeTest nodeRunner = "node-test"
+)
+
 // goDirectivePattern is the grammar every Go version substituted into
 // the generated CI workflow must match: major[.minor[.patch]] with an
 // optional pre-release suffix (e.g. 1.25, 1.24, 1.25.0, 1.25.0-rc1)
@@ -498,6 +512,10 @@ type ciContext struct {
 	// variant identifies which CI workflow template to render.
 	variant ciVariant
 
+	// nodeRunner identifies the Node test runner for the Node variant
+	// (design D4). Only meaningful when variant == ciVariantNode.
+	nodeRunner nodeRunner
+
 	// skipped is true when CI scaffolding was requested but skipped
 	// because the target has no recognized project marker at the
 	// repository root (design D6). The skip is non-fatal — the
@@ -581,6 +599,69 @@ func detectCIWorkflowVariant(opts Options) ciVariant {
 	return ciVariantGo
 }
 
+// detectNodeRunner reports which Node test runner the CI workflow
+// should target. It is a pure function of filesystem markers and
+// package.json scripts, only meaningful when the top-level variant
+// is Node. Precedence: Bun (lockfiles bun.lockb/bun.lock/bunfig.toml
+// or bun test in scripts.test), then node:test (node --test in
+// scripts.test), else default (vitest/jest). A missing or malformed
+// package.json falls through to default without error (design D2).
+func detectNodeRunner(opts Options) nodeRunner {
+	// Filesystem locks/configs authoritative for Bun.
+	for _, name := range []string{"bun.lockb", "bun.lock", "bunfig.toml"} {
+		if _, err := os.Stat(filepath.Join(opts.TargetDir, name)); err == nil {
+			return nodeRunnerBun
+		}
+	}
+	// Inspect package.json scripts.test for runner hints.
+	scriptsTest := readPackageJSONTestScript(opts.TargetDir)
+	if strings.Contains(scriptsTest, "bun test") || strings.Contains(scriptsTest, "bun --bun") {
+		return nodeRunnerBun
+	}
+	if strings.Contains(scriptsTest, "node --test") {
+		return nodeRunnerNodeTest
+	}
+	return nodeRunnerDefault
+}
+
+// readPackageJSONTestScript returns the value of scripts.test from
+// package.json at dir, or empty string when the file is absent,
+// unreadable, or the field is not a string. Malformed JSON falls
+// through to empty without error.
+func readPackageJSONTestScript(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
+		return ""
+	}
+	// Minimal unmarshal: only need scripts.test.
+	var pkg struct {
+		Scripts map[string]interface{} `json:"scripts"`
+	}
+	if err := parseJSON(data, &pkg); err != nil {
+		return ""
+	}
+	if pkg.Scripts == nil {
+		return ""
+	}
+	if v, ok := pkg.Scripts["test"]; ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// parseJSON is a thin wrapper around encoding/json.Unmarshal kept
+// as a package-level var for test injection if needed. Direct call
+// preserves the stdlib dependency already in the module graph.
+func parseJSON(data []byte, v interface{}) error {
+	// Use encoding/json without importing it at top-level churn:
+	// import is already handled via minimal dependency; inline
+	// implementation avoids adding a new import for a single call.
+	// Instead, delegate to a helper that uses the stdlib.
+	return jsonUnmarshal(data, v)
+}
+
 // completeCIContext resolves the remaining CI-scaffolding inputs
 // (designs D5 and D6), gated on opts.CI so plain init output is
 // unchanged; a plain run gets the zero ciContext, and the gazeVersion
@@ -606,6 +687,7 @@ func completeCIContext(opts Options, goModPath string, goModAbsent bool, gazeVer
 		if variant == ciVariantNode {
 			ci.variant = ciVariantNode
 			ci.nodeVersion = defaultNodeVersion
+			ci.nodeRunner = detectNodeRunner(opts)
 			return ci
 		}
 		if variant == ciVariantPython {
@@ -644,6 +726,8 @@ const ciWorkflowPath = ".github/workflows/gaze-ai-report.yml"
 // mirrored into .opencode/.
 const ciWorkflowTemplatePath = "assets/ci/gaze-ai-report.yml"
 const ciWorkflowNodeTemplatePath = "assets/ci/gaze-ai-report-node.yml"
+const ciWorkflowNodeBunTemplatePath = "assets/ci/gaze-ai-report-node-bun.yml"
+const ciWorkflowNodeTestTemplatePath = "assets/ci/gaze-ai-report-node-test.yml"
 const ciWorkflowPythonTemplatePath = "assets/ci/gaze-ai-report-python.yml"
 
 // CI workflow template placeholders (design D9), substituted by
@@ -698,6 +782,21 @@ func ciTemplatePathForVariant(variant ciVariant) string {
 	}
 }
 
+// ciTemplatePathForNodeRunner returns the embedded template path for
+// the Node runner sub-variant (design D3). The default runner uses
+// the existing Node template, preserving byte-identical output for
+// vitest/jest projects.
+func ciTemplatePathForNodeRunner(runner nodeRunner) string {
+	switch runner {
+	case nodeRunnerBun:
+		return ciWorkflowNodeBunTemplatePath
+	case nodeRunnerNodeTest:
+		return ciWorkflowNodeTestTemplatePath
+	default:
+		return ciWorkflowNodeTemplatePath
+	}
+}
+
 // writeCIWorkflow generates the AI-report caller workflow at
 // .github/workflows/gaze-ai-report.yml in the target directory
 // (design D7). It is a dedicated write path, separate from
@@ -727,6 +826,9 @@ func writeCIWorkflow(opts Options, ci ciContext) (string, error) {
 	}
 
 	templatePath := ciTemplatePathForVariant(ci.variant)
+	if ci.variant == ciVariantNode {
+		templatePath = ciTemplatePathForNodeRunner(ci.nodeRunner)
+	}
 	template, err := assets.ReadFile(templatePath)
 	if err != nil {
 		return "", fmt.Errorf("reading embedded CI workflow template: %w", err)
