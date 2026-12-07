@@ -1,0 +1,6 @@
+# gaze code ownership
+# See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+# The org ruleset requires code-owner review; without this file that
+# rule had nothing to enforce. overlords has write access to this repo.
+* @unbound-force/overlords
+.github/ @unbound-force/overlords
