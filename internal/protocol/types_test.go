@@ -638,3 +638,21 @@ func TestRoundTrip_DocCoverageResult(t *testing.T) {
 		}
 	})
 }
+
+func TestInitializeParams_ExcludeSerialization(t *testing.T) {
+	withList, err := json.Marshal(protocol.InitializeParams{RootPath: "/p", Exclude: []string{".opencode/**"}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if want := `{"root_path":"/p","exclude":[".opencode/**"]}`; string(withList) != want {
+		t.Errorf("marshal = %s, want %s", withList, want)
+	}
+
+	empty, err := json.Marshal(protocol.InitializeParams{RootPath: "/p"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if want := `{"root_path":"/p"}`; string(empty) != want {
+		t.Errorf("marshal = %s, want %s (exclude omitted when empty)", empty, want)
+	}
+}

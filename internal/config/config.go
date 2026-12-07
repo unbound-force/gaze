@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/unbound-force/gaze/v2/internal/pathglob"
 )
 
 // Thresholds defines the confidence score boundaries for
@@ -107,6 +109,13 @@ type GazeConfig struct {
 	// configurations. Used by the three-tier discovery mechanism
 	// (CLI flag → config → PATH convention).
 	Analyzers AnalyzersConfig `yaml:"analyzers"`
+
+	// Exclude is a list of glob patterns, relative to the project
+	// root, for source files to leave out of CRAP, GazeCRAP and
+	// quality scoring (e.g. ".opencode/**"). Applied on the Go-native
+	// path and forwarded to external analyzers. Pattern syntax is
+	// documented in package pathglob. Default: empty.
+	Exclude []string `yaml:"exclude"`
 }
 
 // DefaultConfig returns a GazeConfig with sensible defaults.
@@ -210,6 +219,13 @@ func Load(path string) (*GazeConfig, error) {
 		return nil, fmt.Errorf(
 			"classification.thresholds.contractual (%d) must be greater than incidental (%d)",
 			ct, it)
+	}
+
+	// Validate analyzer-wide exclude patterns.
+	for i, pattern := range cfg.Exclude {
+		if err := pathglob.Validate(pattern); err != nil {
+			return nil, fmt.Errorf("exclude[%d]: %w", i, err)
+		}
 	}
 
 	// Parse timeout string if provided.

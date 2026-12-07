@@ -261,6 +261,17 @@ analyzers:
 
 When no `--analyzer` or `--language` flag is set, Gaze uses its built-in Go analysis -- no configuration needed for Go-only usage.
 
+### Excluding Paths
+
+To leave code such as scaffolded tool directories out of CRAP, GazeCRAP and quality scoring, list it under `exclude` in `.gaze.yaml`:
+
+```yaml
+exclude:
+  - ".opencode/**"
+```
+
+Gaze applies the list to its own Go analysis and to every external analyzer's results, and forwards it to analyzers that implement protocol 1.3.0. See the [Configuration Reference](docs/reference/configuration.md#exclude).
+
 For the full protocol specification (message format, methods, capability negotiation), see [Protocol Reference](docs/protocol.md).
 
 ## Output Formats

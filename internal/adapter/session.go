@@ -11,7 +11,9 @@ import (
 
 	"github.com/unbound-force/gaze/v2/internal/config"
 	"github.com/unbound-force/gaze/v2/internal/crap"
+	"github.com/unbound-force/gaze/v2/internal/pathglob"
 	"github.com/unbound-force/gaze/v2/internal/protocol"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // Providers holds the constructed provider adapters ready to be
@@ -50,6 +52,11 @@ type Providers struct {
 	// LanguageVersion is the runtime/compiler version for the
 	// target language.
 	LanguageVersion string
+
+	// Exclude is the analyzer-wide exclude list from .gaze.yaml,
+	// forwarded to the analyzer at initialize and applied again by
+	// gaze to the results (crap.Options.Exclude). Nil when unset.
+	Exclude []string
 }
 
 // Session manages the full protocol lifecycle with an external
@@ -118,6 +125,7 @@ func (s *Session) Initialize() (*Providers, error) {
 
 	resp, err := s.client.Call(ctx, protocol.MethodInitialize, protocol.InitializeParams{
 		RootPath: s.rootDir,
+		Exclude:  s.exclude(),
 	})
 	if err != nil {
 		_ = s.client.Close()
@@ -177,7 +185,50 @@ func (s *Session) Initialize() (*Providers, error) {
 		AnalyzerName:        initResult.AnalyzerName,
 		Language:            initResult.Language,
 		LanguageVersion:     initResult.LanguageVersion,
+		Exclude:             s.exclude(),
 	}, nil
+}
+
+// exclude returns the analyzer-wide exclude list from the session config,
+// or nil when no config is set.
+func (s *Session) exclude() []string {
+	if s.config == nil {
+		return nil
+	}
+	return s.config.Exclude
+}
+
+// ExcludeQualityInputs drops test mappings whose test file matches the
+// analyzer-wide exclude list and analysis results whose target location
+// matches it, so excluded code contributes nothing to quality reports.
+// Analyzers older than protocol 1.3.0 do not prune excluded files
+// themselves; this keeps the result correct for them. The inputs are
+// returned unchanged when the list is empty.
+func (s *Session) ExcludeQualityInputs(
+	mappings []protocol.AssertionMappingData,
+	results []taxonomy.AnalysisResult,
+) ([]protocol.AssertionMappingData, []taxonomy.AnalysisResult) {
+	exclude := s.exclude()
+	if len(exclude) == 0 {
+		return mappings, results
+	}
+	isExcluded := func(p string) bool {
+		return p != "" && pathglob.MatchAny(exclude, pathglob.Rel(s.rootDir, p))
+	}
+
+	keptMappings := make([]protocol.AssertionMappingData, 0, len(mappings))
+	for _, m := range mappings {
+		if !isExcluded(m.TestFile) {
+			keptMappings = append(keptMappings, m)
+		}
+	}
+	keptResults := make([]taxonomy.AnalysisResult, 0, len(results))
+	for _, r := range results {
+		if !isExcluded(r.Target.Location) {
+			keptResults = append(keptResults, r)
+		}
+	}
+	return keptMappings, keptResults
 }
 
 // DiscoverTestFiles returns the analyzer-reported test file paths discovered

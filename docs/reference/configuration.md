@@ -35,6 +35,9 @@ baseline:
   file: .gaze/baseline.json   # Path to baseline file
   epsilon: 0.5                 # Minimum score delta for regression/improvement
   new_function_threshold: 30   # CRAP score above which a new function is a violation
+
+exclude:                       # Source files left out of CRAP, GazeCRAP and quality
+  - ".opencode/**"
 ```
 
 ## Configuration Keys
@@ -128,6 +131,34 @@ All fields are optional — when omitted, sensible defaults are used.
 
 ---
 
+### `exclude`
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `exclude` | `[]string` | `[]` | Glob patterns, relative to the project root, for source files to leave out of CRAP, GazeCRAP and quality scoring |
+
+Use it for code the project does not own or test, such as scaffolded tool directories or generated code, when narrowing the package patterns is impractical:
+
+```yaml
+exclude:
+  - ".opencode/**"        # a directory and everything under it
+  - "**/generated/**"     # a directory name at any depth
+  - "internal/api/*.pb.go"
+```
+
+The list applies to `gaze crap`, `gaze quality` and `gaze report`, on both the built-in Go analysis and [external analyzers](../protocol.md):
+
+- **CRAP and GazeCRAP**: functions in excluded files are dropped before the summary is computed, so `CRAPload`, `GazeCRAPload`, quadrants and fix strategies leave them out.
+- **Quality (Go)**: a package is skipped when all of its Go files are excluded.
+- **Quality (external analyzers)**: tests in excluded files, and functions in excluded files, are left out of the quality report.
+- **External analyzers**: the list is forwarded in the `initialize` handshake (protocol 1.3.0) so the analyzer can skip the files itself. Gaze filters the results either way, so analyzers that predate 1.3.0 still produce correct scores.
+
+**Pattern syntax**: `**` as a whole path segment matches zero or more directories, anywhere in the pattern. Other segments use shell-style globbing (`*`, `?`, `[...]`), where `*` does not cross `/`. A pattern without `/` also matches the file's base name, so `*_gen.ts` matches at any depth. Patterns must be relative; a leading `./` is ignored.
+
+This list is separate from [`classification.doc_scan.exclude`](#classificationdoc_scanexclude), which only controls which documentation files are scanned.
+
+---
+
 ## Doc-Contract Sidecar File
 
 For [external-analyzer](../porting/contracts.md) projects, Gaze reads an optional sidecar file to derive [classification](../concepts/classification.md) signals from explicit declarations. This file is **not** part of `.gaze.yaml` — it lives at `.uf/gaze/contracts.yaml` (primary) or `.uf/gaze/contracts.json` (alternative, for tool-generated sidecars).
@@ -193,7 +224,7 @@ Several CLI flags override config file values. The CLI flag always takes precede
 1. **Threshold range**: Both `contractual` and `incidental` must be integers in [1, 99].
 2. **Threshold ordering**: `contractual` must be strictly greater than `incidental`.
 3. **Timeout format**: Must be a valid Go duration string (parsed by `time.ParseDuration`).
-4. **Glob patterns**: Must be valid glob patterns (parsed by Go's `filepath.Match`).
+4. **Glob patterns**: Must be valid glob patterns (parsed by Go's `filepath.Match`). Each `exclude` entry must also be non-empty and relative.
 5. **YAML syntax**: The file must be valid YAML. Parse errors produce a descriptive error message with the file path.
 6. **Baseline epsilon**: Must be >= 0.
 7. **Baseline new_function_threshold**: Must be > 0.

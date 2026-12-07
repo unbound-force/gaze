@@ -38,7 +38,7 @@ const (
 
 // ProtocolVersion is the current protocol version. Included in the
 // initialize handshake for compatibility checking.
-const ProtocolVersion = "1.2.0"
+const ProtocolVersion = "1.3.0"
 
 // JSON-RPC 2.0 version string.
 const jsonRPCVersion = "2.0"
@@ -114,6 +114,13 @@ type InitializeParams struct {
 	// Config is optional analyzer-specific configuration from
 	// .gaze.yaml. Nil when no config is provided.
 	Config map[string]any `json:"config,omitempty"`
+
+	// Exclude is the analyzer-wide list of glob patterns, relative to
+	// RootPath, from the .gaze.yaml exclude key (protocol 1.3.0).
+	// Analyzers SHOULD leave matching files out of every later method,
+	// discover included. Omitted when empty; gaze also filters
+	// results itself, so analyzers that ignore it stay correct.
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // InitializeResult is the result object for the "initialize" method.

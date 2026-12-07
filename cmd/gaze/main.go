@@ -593,6 +593,12 @@ func runCrap(p crapParams) error {
 		p.moduleDir = moduleDir
 	}
 
+	// Apply the analyzer-wide exclude list from .gaze.yaml unless the
+	// caller already set one.
+	if p.opts.Exclude == nil {
+		p.opts.Exclude = config.LoadFromDir(p.moduleDir, p.stderr).Exclude
+	}
+
 	// Wire the quality pipeline to provide contract coverage for
 	// GazeCRAP scoring via ContractCoverageProvider. This is
 	// best-effort: if quality analysis fails for any package,
@@ -804,6 +810,7 @@ func wireExternalProviders(opts *crap.Options, providers *adapter.Providers) {
 	if providers.CognitiveComplexity != nil {
 		opts.CognitiveComplexityProvider = providers.CognitiveComplexity
 	}
+	opts.Exclude = providers.Exclude
 }
 
 // emitExternalCrapNotes writes informational notes about external
@@ -1479,6 +1486,14 @@ func runQuality(p qualityParams) error {
 		return cfgErr
 	}
 
+	pkgPaths, err = loader.ExcludePackages(pkgPaths, moduleDir, cfg.Exclude)
+	if err != nil {
+		return err
+	}
+	if len(pkgPaths) == 0 {
+		return fmt.Errorf("no packages left for patterns %v after applying exclude", p.patterns)
+	}
+
 	modPkgs, aiMapperFn, setupErr := setupQualityDeps(p, moduleDir)
 	if setupErr != nil {
 		return setupErr
@@ -1583,7 +1598,8 @@ func runQualityWithExternalAnalyzer(p qualityParams) error {
 		return handleQualityTestMappingError(p, providers, fetchErr)
 	}
 
-	// Build quality reports from external data.
+	// Build quality reports from external data, minus excluded code.
+	mappings, results = session.ExcludeQualityInputs(mappings, results)
 	reports, summary := adapter.BuildQualityFromMappings(mappings, results, session.DiscoverTestFiles())
 
 	if len(reports) == 0 {
@@ -2587,6 +2603,7 @@ func runExternalReportQuality(pats []string, modDir string, providers *adapter.P
 			providers.AnalyzerName, err)
 	}
 
+	mappings, results = sess.ExcludeQualityInputs(mappings, results)
 	reports, summary := adapter.BuildQualityFromMappings(mappings, results, sess.DiscoverTestFiles())
 
 	raw, err := cliutil.CaptureJSON(func(w io.Writer) error {

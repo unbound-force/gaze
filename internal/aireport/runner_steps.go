@@ -110,6 +110,7 @@ func runCRAPStep(patterns []string, moduleDir string, coverProfile string, stder
 	opts := crap.DefaultOptions()
 	opts.CoverProfile = coverProfile
 	opts.Stderr = stderr
+	opts.Exclude = config.LoadFromDir(moduleDir, stderr).Exclude
 	opts.ComplexityProvider = goprovider.NewComplexityProvider()
 	opts.LineCoverageProvider = &goprovider.GoLineCoverageProvider{Stderr: stderr, Short: short}
 	if ccProvider != nil {
@@ -163,6 +164,14 @@ func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps 
 	}
 
 	gazeConfig := d.loadConfig(moduleDir, stderr)
+
+	pkgPaths, err = loader.ExcludePackages(pkgPaths, moduleDir, gazeConfig.Exclude)
+	if err != nil {
+		return nil, err
+	}
+	if len(pkgPaths) == 0 {
+		return nil, fmt.Errorf("no packages left for patterns %v after applying exclude", patterns)
+	}
 
 	// Hoist LoadModule out of the per-package loop — O(1) instead of O(n).
 	modPkgs := d.resolveModulePkgs(moduleDir)
