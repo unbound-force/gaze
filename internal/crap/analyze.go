@@ -218,30 +218,84 @@ func ResolvePatterns(patterns []string, moduleDir string) ([]string, error) {
 	return paths, nil
 }
 
-// coverKey creates a lookup key from file path and line number.
+// coverKey is the positional coverage-join key: file path and line
+// number. It indexes the positional (exact-path and basename) tiers
+// of coverMaps; functions that share a file and start line share the
+// key, so a positional tier is usable only when exactly one coverage
+// entry maps to the key.
 type coverKey struct {
 	file string
 	line int
 }
 
-// coverMaps holds both exact-path and basename-based coverage
-// lookup maps for O(1) access in both cases.
-type coverMaps struct {
-	exact    map[coverKey]float64
-	basename map[coverKey]float64
+// namedKey extends the positional coverKey with the function name,
+// indexing the named (exact-path and basename) tiers of coverMaps.
+// Like a positional key, a named key is usable only when exactly one
+// coverage entry maps to it.
+type namedKey struct {
+	file string
+	line int
+	name string
 }
 
-// buildCoverMap creates lookup maps from (file, startLine) to
-// coverage percentage. A secondary basename-keyed index enables
-// fast fallback matching when paths differ.
+// coverEntry records a key's coverage percentage and how many
+// coverage entries mapped to it (see D2). A key whose count exceeds
+// one is ambiguous, and its stored percentage is never read.
+type coverEntry struct {
+	percentage float64
+	count      int
+}
+
+// coverMaps holds the coverage join's four lookup indexes, ordered
+// from most to least specific identity evidence: named exact-path,
+// positional exact-path, named basename, positional basename (see
+// D3). Each index maps to a counted coverEntry; a tier is usable
+// only when exactly one coverage entry mapped to its key.
+type coverMaps struct {
+	exactNamed map[namedKey]*coverEntry
+	exact      map[coverKey]*coverEntry
+	baseNamed  map[namedKey]*coverEntry
+	basename   map[coverKey]*coverEntry
+}
+
+// buildCoverMap creates the coverage join's four lookup indexes from
+// per-function coverage entries: named exact-path, positional
+// exact-path, named basename, and positional basename (see D3). All
+// four are populated in a single pass over the input; each entry is
+// recorded against every index, and duplicate entries for a key
+// increment its entry count (see D2) — a key whose count exceeds one
+// is ambiguous and its stored percentage is never read.
 func buildCoverMap(coverages []FuncCoverage) coverMaps {
-	exact := make(map[coverKey]float64, len(coverages))
-	base := make(map[coverKey]float64, len(coverages))
-	for _, fc := range coverages {
-		exact[coverKey{file: fc.File, line: fc.StartLine}] = fc.Percentage
-		base[coverKey{file: filepath.Base(fc.File), line: fc.StartLine}] = fc.Percentage
+	cm := coverMaps{
+		exactNamed: make(map[namedKey]*coverEntry, len(coverages)),
+		exact:      make(map[coverKey]*coverEntry, len(coverages)),
+		baseNamed:  make(map[namedKey]*coverEntry, len(coverages)),
+		basename:   make(map[coverKey]*coverEntry, len(coverages)),
 	}
-	return coverMaps{exact: exact, basename: base}
+	for _, fc := range coverages {
+		base := filepath.Base(fc.File)
+		insertCoverEntry(cm.exactNamed,
+			namedKey{file: fc.File, line: fc.StartLine, name: fc.FuncName}, fc.Percentage)
+		insertCoverEntry(cm.exact, coverKey{file: fc.File, line: fc.StartLine}, fc.Percentage)
+		insertCoverEntry(cm.baseNamed,
+			namedKey{file: base, line: fc.StartLine, name: fc.FuncName}, fc.Percentage)
+		insertCoverEntry(cm.basename, coverKey{file: base, line: fc.StartLine}, fc.Percentage)
+	}
+	return cm
+}
+
+// insertCoverEntry records one coverage entry against one of
+// coverMaps' indexes. The first write for a key stores the entry's
+// percentage and sets its count to one; every later write only
+// increments the count, marking the key ambiguous (see D2). The
+// stored percentage of an ambiguous key is never read, so which
+// duplicate's percentage survives is immaterial.
+func insertCoverEntry[T comparable](m map[T]*coverEntry, key T, pct float64) {
+	if entry, ok := m[key]; ok {
+		entry.count++
+		return
+	}
+	m[key] = &coverEntry{percentage: pct, count: 1}
 }
 
 // cognitiveKey is the lookup key for cognitive complexity data.
@@ -260,23 +314,73 @@ func buildCognitiveLookup(stats []FunctionCognitiveComplexity) map[cognitiveKey]
 	return m
 }
 
-// lookupCoverage finds the coverage for a FunctionComplexity entry
-// by matching on file path and line number.
+// lookupCoverage finds the line coverage for a FunctionComplexity
+// entry by walking the coverage join's four-tier ladder (see D1),
+// ordered from most to least specific identity evidence:
+//
+//  1. exactNamed — exact file path, start line, and function name
+//  2. exact — exact file path and start line, positional
+//  3. baseNamed — file basename, start line, and function name
+//  4. basename — file basename and start line, positional
+//
+// Exact-path tiers precede basename tiers, and within each path tier
+// the named lookup precedes the positional one, so a name hit and an
+// unambiguous positional hit can never disagree. Every tier is gated
+// on uniqueness: a key that two or more coverage entries mapped to
+// is ambiguous (see D2) and is skipped in favor of the next tier.
+// Names are compared by exact string equality only — no
+// normalization or fuzzy matching — so analyzers whose coverage and
+// complexity function names disagree rely on the unambiguous
+// positional tiers (see D5). When no tier yields a usable key, the
+// joined coverage is 0: the conservative, deterministic signal that
+// no per-function measurement can be attributed (see D6).
 func lookupCoverage(fc FunctionComplexity, maps coverMaps) float64 {
-	// Try exact match on absolute path + line.
-	key := coverKey{file: fc.File, line: fc.Line}
-	if pct, ok := maps.exact[key]; ok {
+	// Tier 1: named exact-path — path, line, and name all agree.
+	if pct, ok := usableCoverage(maps.exactNamed,
+		namedKey{file: fc.File, line: fc.Line, name: fc.Function}); ok {
 		return pct
 	}
 
-	// Try matching by filename basename + line (handles path differences).
-	baseKey := coverKey{file: filepath.Base(fc.File), line: fc.Line}
-	if pct, ok := maps.basename[baseKey]; ok {
+	// Tier 2: positional exact-path — the name-agnostic fallback for
+	// analyzers whose coverage and complexity names disagree (D5).
+	if pct, ok := usableCoverage(maps.exact,
+		coverKey{file: fc.File, line: fc.Line}); ok {
 		return pct
 	}
 
-	// No coverage data — function was never executed.
+	base := filepath.Base(fc.File)
+
+	// Tier 3: named basename — tolerates path differences between
+	// providers when the name pins the identity.
+	if pct, ok := usableCoverage(maps.baseNamed,
+		namedKey{file: base, line: fc.Line, name: fc.Function}); ok {
+		return pct
+	}
+
+	// Tier 4: positional basename — the historical path-difference
+	// fallback, now uniqueness-gated so same-basename files cannot
+	// cross-contaminate.
+	if pct, ok := usableCoverage(maps.basename,
+		coverKey{file: base, line: fc.Line}); ok {
+		return pct
+	}
+
+	// No usable coverage data — the function was never executed, or
+	// every candidate key was ambiguous.
 	return 0
+}
+
+// usableCoverage returns the percentage recorded for key when
+// exactly one coverage entry mapped to it, and reports whether the
+// key is usable at all. A key with two or more entries is ambiguous
+// (see D2); the helper reports false so lookupCoverage falls through
+// to the next tier of its ladder.
+func usableCoverage[T comparable](m map[T]*coverEntry, key T) (float64, bool) {
+	entry, ok := m[key]
+	if !ok || entry.count != 1 {
+		return 0, false
+	}
+	return entry.percentage, true
 }
 
 // computeScores joins cyclomatic complexity data with coverage data

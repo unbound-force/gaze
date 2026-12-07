@@ -866,18 +866,19 @@ func TestBuildCoverMap_Basic(t *testing.T) {
 	}
 	m := buildCoverMap(coverages)
 
-	if pct, ok := m.exact[coverKey{file: "foo.go", line: 10}]; !ok || pct != 85.0 {
-		t.Errorf("expected 85.0 for foo.go:10, got %v (ok=%v)", pct, ok)
+	if got := lookupCoverage(FunctionComplexity{File: "foo.go", Line: 10}, m); got != 85.0 {
+		t.Errorf("expected 85.0 for foo.go:10, got %f", got)
 	}
-	if pct, ok := m.exact[coverKey{file: "bar.go", line: 20}]; !ok || pct != 50.0 {
-		t.Errorf("expected 50.0 for bar.go:20, got %v (ok=%v)", pct, ok)
+	if got := lookupCoverage(FunctionComplexity{File: "bar.go", Line: 20}, m); got != 50.0 {
+		t.Errorf("expected 50.0 for bar.go:20, got %f", got)
 	}
 }
 
 func TestBuildCoverMap_Empty(t *testing.T) {
 	m := buildCoverMap(nil)
-	if len(m.exact) != 0 {
-		t.Errorf("expected empty map, got %d entries", len(m.exact))
+	got := lookupCoverage(FunctionComplexity{File: "foo.go", Line: 10}, m)
+	if got != 0 {
+		t.Errorf("expected 0 for any lookup against empty coverage input, got %f", got)
 	}
 }
 
@@ -913,6 +914,454 @@ func TestLookupCoverage_NoMatch(t *testing.T) {
 	got := lookupCoverage(fc, m)
 	if got != 0 {
 		t.Errorf("expected 0 for no match, got %f", got)
+	}
+}
+
+// TestLookupCoverage_CCJFR001_NameFirstLookup pins the CCJ-FR-001
+// scenarios for the name-first coverage join (crap-coverage-join
+// change, requirement "Name-First Coverage Lookup"): same-line
+// functions each join their own percentage instead of the last-written
+// entry's, an exact-path match resolves a lookup whose basename keys
+// are ambiguous, and a lookup with no usable key at any tier joins 0.
+// The pre-change join keyed coverage by (file, start_line) alone, so
+// every function sharing a line received whichever coverage entry the
+// provider emitted last (issue #473).
+func TestLookupCoverage_CCJFR001_NameFirstLookup(t *testing.T) {
+	// ccjLookup pairs one complexity entry with the coverage
+	// percentage the join must produce for it.
+	type ccjLookup struct {
+		complexity FunctionComplexity
+		want       float64
+	}
+	tests := []struct {
+		name      string
+		coverages []FuncCoverage
+		lookups   []ccjLookup
+	}{
+		{
+			// Scenario "Same-line functions receive their own
+			// coverage": f and g share (file, start_line), so every
+			// positional and basename key for that line is ambiguous;
+			// only the name-keyed tiers can separate them. The
+			// pre-change join gave both functions 20.0% (the
+			// last-written entry).
+			name: "same-line functions receive their own coverage",
+			coverages: []FuncCoverage{
+				{File: "same.go", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "same.go", StartLine: 10, FuncName: "g", Percentage: 20.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "same.go", Line: 10, Function: "f"}, want: 80.0},
+				{complexity: FunctionComplexity{File: "same.go", Line: 10, Function: "g"}, want: 20.0},
+			},
+		},
+		{
+			// Scenario "Exact path wins over basename": both coverage
+			// entries share the basename key (foo.go, 10), making every
+			// basename tier ambiguous, so the join must resolve through
+			// the exact-path name-keyed tier — 80.0%, never the
+			// /b/foo.go entry's 20.0%.
+			name: "exact path wins over basename",
+			coverages: []FuncCoverage{
+				{File: "/a/foo.go", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "/b/foo.go", StartLine: 10, FuncName: "f", Percentage: 20.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/a/foo.go", Line: 10, Function: "f"}, want: 80.0},
+			},
+		},
+		{
+			// Scenario "No usable match yields zero coverage",
+			// ambiguous variant: f and g make the positional key
+			// (same.go, 10) ambiguous, and h matches no name at any
+			// tier — every tier misses or is refused, so the join
+			// falls through to 0.
+			name: "no usable match yields zero (ambiguous positional key)",
+			coverages: []FuncCoverage{
+				{File: "same.go", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "same.go", StartLine: 10, FuncName: "g", Percentage: 20.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "same.go", Line: 10, Function: "h"}, want: 0},
+			},
+		},
+		{
+			// Scenario "No usable match yields zero coverage", absent
+			// variant: the complexity entry's file, line, and name
+			// match no coverage entry — sharing the file is not
+			// enough, nothing maps to (same.go, 99) at any tier.
+			name: "no usable match yields zero (absent keys)",
+			coverages: []FuncCoverage{
+				{File: "same.go", StartLine: 5, FuncName: "f", Percentage: 50.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "same.go", Line: 99, Function: "h"}, want: 0},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := buildCoverMap(tt.coverages)
+			for _, lu := range tt.lookups {
+				got := lookupCoverage(lu.complexity, cm)
+				if got != lu.want {
+					t.Errorf("lookupCoverage(%s:%d %s) = %f, want %f",
+						lu.complexity.File, lu.complexity.Line,
+						lu.complexity.Function, got, lu.want)
+				}
+			}
+		})
+	}
+}
+
+// TestLookupCoverage_CCJFR002_UnambiguousPositionalFallback pins the
+// CCJ-FR-002 scenarios for the unambiguous positional fallback
+// (crap-coverage-join change, requirement "Unambiguous Positional
+// Fallback"): a positional (file, start_line) key is used only when
+// exactly one coverage entry maps to it. That preserves pre-change
+// behavior for analyzers whose coverage and complexity names disagree
+// (issue #473 step 2) while refusing ambiguous keys — two same-line
+// entries with distinct names, or one entry reported twice (design
+// D2) — so a name miss on such a key joins 0, the conservative,
+// deterministic result, instead of an arbitrary last-written
+// neighbor's percentage.
+func TestLookupCoverage_CCJFR002_UnambiguousPositionalFallback(t *testing.T) {
+	// ccjLookup pairs one complexity entry with the coverage
+	// percentage the join must produce for it.
+	type ccjLookup struct {
+		complexity FunctionComplexity
+		want       float64
+	}
+	tests := []struct {
+		name      string
+		coverages []FuncCoverage
+		lookups   []ccjLookup
+	}{
+		{
+			// Scenario "Name-mismatched analyzer keeps working":
+			// exactly one coverage entry maps to (/srv/service.ts, 5)
+			// and its name disagrees with the complexity entry's, so
+			// the name-keyed tier misses and the unambiguous
+			// positional tier joins the single entry's percentage —
+			// identical to the pre-change positional-only join
+			// (issue #473 step 2).
+			name: "name-mismatched analyzer keeps working",
+			coverages: []FuncCoverage{
+				{File: "/srv/service.ts", StartLine: 5, FuncName: "Service.handle", Percentage: 75.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/srv/service.ts", Line: 5, Function: "handle"}, want: 75.0},
+			},
+		},
+		{
+			// Scenario "Ambiguous key with a name miss yields zero":
+			// f and g share (shared.ts, 10), so every positional and
+			// basename key for that line is ambiguous, and h matches
+			// no name at any tier. The join must return 0 — not the
+			// 20.0% the pre-change last-write-wins join assigned to
+			// every function on the line (g was written last).
+			name: "ambiguous key with a name miss yields zero (g written last)",
+			coverages: []FuncCoverage{
+				{File: "shared.ts", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "shared.ts", StartLine: 10, FuncName: "g", Percentage: 20.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "shared.ts", Line: 10, Function: "h"}, want: 0},
+			},
+		},
+		{
+			// Scenario "Ambiguous key with a name miss yields zero",
+			// reversed emission: the same entries with f written
+			// last — h must still join 0, not the 80.0% the
+			// pre-change join would now assign, so the result does
+			// not depend on which coverage entry the provider
+			// emitted last.
+			name: "ambiguous key with a name miss yields zero (f written last)",
+			coverages: []FuncCoverage{
+				{File: "shared.ts", StartLine: 10, FuncName: "g", Percentage: 20.0},
+				{File: "shared.ts", StartLine: 10, FuncName: "f", Percentage: 80.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "shared.ts", Line: 10, Function: "h"}, want: 0},
+			},
+		},
+		{
+			// Scenario "Duplicate coverage entries are ambiguous",
+			// identical variant: the provider reports the same entry
+			// (same file, start line, and name) twice, so both the
+			// name-keyed and the positional keys for f map to two
+			// entries (design D2 — duplicates count even when the
+			// percentages agree) and no tier of the ladder is
+			// usable: the join falls through to 0.
+			name: "duplicate coverage entries are ambiguous (identical percentages)",
+			coverages: []FuncCoverage{
+				{File: "/pkg/dup.ts", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "/pkg/dup.ts", StartLine: 10, FuncName: "f", Percentage: 80.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/pkg/dup.ts", Line: 10, Function: "f"}, want: 0},
+			},
+		},
+		{
+			// Scenario "Duplicate coverage entries are ambiguous",
+			// disagreeing variant: duplicates whose percentages
+			// disagree make the refusal load-bearing — the
+			// pre-change join returned whichever duplicate was
+			// written last (20.0% here), while the count-gated join
+			// never reads the stored percentage of an ambiguous key.
+			name: "duplicate coverage entries are ambiguous (disagreeing percentages)",
+			coverages: []FuncCoverage{
+				{File: "/pkg/dup.ts", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "/pkg/dup.ts", StartLine: 10, FuncName: "f", Percentage: 20.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/pkg/dup.ts", Line: 10, Function: "f"}, want: 0},
+			},
+		},
+		{
+			// Scenario "Single-function keys keep pre-change
+			// behavior" (Go-native parity): every (file, start_line)
+			// key has exactly one coverage entry — the gofmt'd Go
+			// case. Save's names agree on both sides and resolve
+			// through the name-keyed tier; Store.Load's disagree and
+			// resolve through the unambiguous positional tier. Each
+			// joins the same percentage the pre-change join
+			// produced, whether by name or by position.
+			name: "single-function keys keep pre-change behavior",
+			coverages: []FuncCoverage{
+				{File: "/mod/store.go", StartLine: 10, FuncName: "Save", Percentage: 75.0},
+				{File: "/mod/store.go", StartLine: 30, FuncName: "(*Store).Load", Percentage: 40.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/mod/store.go", Line: 10, Function: "Save"}, want: 75.0},
+				{complexity: FunctionComplexity{File: "/mod/store.go", Line: 30, Function: "Store.Load"}, want: 40.0},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := buildCoverMap(tt.coverages)
+			for _, lu := range tt.lookups {
+				got := lookupCoverage(lu.complexity, cm)
+				if got != lu.want {
+					t.Errorf("lookupCoverage(%s:%d %s) = %f, want %f",
+						lu.complexity.File, lu.complexity.Line,
+						lu.complexity.Function, got, lu.want)
+				}
+			}
+		})
+	}
+}
+
+// TestLookupCoverage_CCJFR003_BasenameIndexAmbiguity pins the CCJ-FR-003
+// scenarios for the basename index (crap-coverage-join change, requirement
+// "Basename Index Ambiguity"): basename keys, named (basename, start_line,
+// name) and positional (basename, start_line), are attempted only after the
+// exact-path tiers and used only when exactly one coverage entry maps to
+// them, so coverage entries from different files sharing a basename are
+// never conflated. The basename tiers keep their historical purpose of
+// tolerating path differences between providers: by name when the names
+// agree, positionally when a single entry keeps the key unambiguous (issue
+// #473 step 3).
+func TestLookupCoverage_CCJFR003_BasenameIndexAmbiguity(t *testing.T) {
+	// ccjLookup pairs one complexity entry with the coverage
+	// percentage the join must produce for it.
+	type ccjLookup struct {
+		complexity FunctionComplexity
+		want       float64
+	}
+	tests := []struct {
+		name      string
+		coverages []FuncCoverage
+		lookups   []ccjLookup
+	}{
+		{
+			// Scenario "Named basename match when paths differ": the
+			// coverage and complexity paths disagree, so both
+			// exact-path tiers miss, but the function names agree and
+			// the name-keyed basename tier pins the identity: 60.0%.
+			name: "named basename match when paths differ",
+			coverages: []FuncCoverage{
+				{File: "/other/path/foo.go", StartLine: 10, FuncName: "f", Percentage: 60.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/different/path/foo.go", Line: 10, Function: "f"}, want: 60.0},
+			},
+		},
+		{
+			// Scenario "Unambiguous positional basename keeps
+			// pre-change behavior": exactly one coverage entry maps
+			// to the basename key (foo.go, 10) and its function name
+			// differs from the complexity entry's, so the named tiers
+			// miss and the positional basename tier joins the single
+			// entry's percentage, identical to the pre-change join
+			// for a name-mismatched analyzer whose paths differ.
+			name: "unambiguous positional basename keeps pre-change behavior",
+			coverages: []FuncCoverage{
+				{File: "/other/path/foo.go", StartLine: 10, FuncName: "Service.handle", Percentage: 60.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/different/path/foo.go", Line: 10, Function: "handle"}, want: 60.0},
+			},
+		},
+		{
+			// Scenario "Same-basename files do not conflate
+			// positionally": the two coverage entries share the
+			// positional basename key (index.ts, 5), so that key is
+			// refused, and each function joins its own percentage
+			// through the name-keyed basename tier (f 90.0%, g
+			// 10.0%) while a name matching no coverage entry joins 0.
+			// The complexity paths do not match the coverage paths
+			// exactly (the lcov-relative vs analyzer-absolute split
+			// observed on reading-stone), so only the basename tiers
+			// can serve these lookups. The pre-change join gave every
+			// lookup 10.0%, the last-written same-basename entry's
+			// percentage (90.0% under the reverse emission order).
+			name: "same-basename files do not conflate positionally",
+			coverages: []FuncCoverage{
+				{File: "src/a/index.ts", StartLine: 5, FuncName: "f", Percentage: 90.0},
+				{File: "src/b/index.ts", StartLine: 5, FuncName: "g", Percentage: 10.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/workspace/src/a/index.ts", Line: 5, Function: "f"}, want: 90.0},
+				{complexity: FunctionComplexity{File: "/workspace/src/b/index.ts", Line: 5, Function: "g"}, want: 10.0},
+				{complexity: FunctionComplexity{File: "/workspace/src/a/index.ts", Line: 5, Function: "h"}, want: 0},
+			},
+		},
+		{
+			// Scenario "Same-basename files with the same function
+			// name do not conflate": both coverage entries are named
+			// f with basename index.ts at line 5, so the name-keyed
+			// basename key (index.ts, 5, f) and the positional
+			// basename key (index.ts, 5) each map to two entries and
+			// neither is usable. A complexity entry whose path matches
+			// neither coverage path joins 0, where the pre-change
+			// join assigned the last-written 10.0%, while one whose
+			// path matches exactly still joins through the exact-path
+			// tier (the scenario's "unless an exact-path tier
+			// matches" escape).
+			name: "same-basename + same name do not conflate",
+			coverages: []FuncCoverage{
+				{File: "src/a/index.ts", StartLine: 5, FuncName: "f", Percentage: 90.0},
+				{File: "src/b/index.ts", StartLine: 5, FuncName: "f", Percentage: 10.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "/elsewhere/index.ts", Line: 5, Function: "f"}, want: 0},
+				{complexity: FunctionComplexity{File: "src/a/index.ts", Line: 5, Function: "f"}, want: 90.0},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := buildCoverMap(tt.coverages)
+			for _, lu := range tt.lookups {
+				got := lookupCoverage(lu.complexity, cm)
+				if got != lu.want {
+					t.Errorf("lookupCoverage(%s:%d %s) = %f, want %f",
+						lu.complexity.File, lu.complexity.Line,
+						lu.complexity.Function, got, lu.want)
+				}
+			}
+		})
+	}
+}
+
+// TestLookupCoverage_CCJFR004_JoinOrderIndependence pins the CCJ-FR-004
+// scenarios for join order independence (crap-coverage-join change,
+// requirement "Join Order Independence"): the coverage joined to any
+// function MUST NOT depend on the order in which the LineCoverageProvider
+// emits coverage entries. Every table case runs its lookups against
+// buildCoverMap over the coverage entries in the given order and over the
+// fully reversed order, asserting that each complexity entry joins the
+// same — and correct — percentage under both (issue #473: the pre-change
+// last-write-wins join made reading-stone's sorted emission deterministic
+// but wrong, and every other emission order differently wrong).
+func TestLookupCoverage_CCJFR004_JoinOrderIndependence(t *testing.T) {
+	// ccjLookup pairs one complexity entry with the coverage
+	// percentage the join must produce for it under every input order.
+	type ccjLookup struct {
+		complexity FunctionComplexity
+		want       float64
+	}
+	tests := []struct {
+		name      string
+		coverages []FuncCoverage
+		lookups   []ccjLookup
+	}{
+		{
+			// Scenario "Reversed entry order produces identical
+			// joins": f and g share (shared.go, 10) with distinct
+			// names and differing percentages. The pre-change join
+			// gave both functions whichever entry was written last —
+			// 20.0% under the original order, 80.0% under the fully
+			// reversed one — so the joined coverage depended on
+			// emission order and was wrong either way. The
+			// name-aware join must give f 80.0% and g 20.0% under
+			// both orders.
+			name: "reversed entry order produces identical joins",
+			coverages: []FuncCoverage{
+				{File: "shared.go", StartLine: 10, FuncName: "f", Percentage: 80.0},
+				{File: "shared.go", StartLine: 10, FuncName: "g", Percentage: 20.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "shared.go", Line: 10, Function: "f"}, want: 80.0},
+				{complexity: FunctionComplexity{File: "shared.go", Line: 10, Function: "g"}, want: 20.0},
+			},
+		},
+		{
+			// Scenario "Sorted emission no longer assigns the
+			// alphabetically last coverage": the reading-stone
+			// emission order — entries sorted by (file, start_line,
+			// function) — writes filterCallback (100.0%) before
+			// mapCallback (0.0%) on the shared start line, so the
+			// pre-change last-write-wins join assigned both
+			// functions mapCallback's 0.0%, the alphabetically last
+			// entry's percentage (and both would get 100.0% under
+			// the reversed emission). The name-aware join must give
+			// filterCallback 100.0% and mapCallback 0.0% under both
+			// orders — neither function receives the other's
+			// percentage.
+			name: "sorted emission no longer assigns the alphabetically last coverage",
+			coverages: []FuncCoverage{
+				{File: "src/rows.ts", StartLine: 5, FuncName: "filterCallback", Percentage: 100.0},
+				{File: "src/rows.ts", StartLine: 5, FuncName: "mapCallback", Percentage: 0.0},
+			},
+			lookups: []ccjLookup{
+				{complexity: FunctionComplexity{File: "src/rows.ts", Line: 5, Function: "filterCallback"}, want: 100.0},
+				{complexity: FunctionComplexity{File: "src/rows.ts", Line: 5, Function: "mapCallback"}, want: 0.0},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Present the same entries fully reversed: order
+			// independence means every lookup must return the same
+			// percentage against both maps.
+			reversed := make([]FuncCoverage, len(tt.coverages))
+			for i, fc := range tt.coverages {
+				reversed[len(reversed)-1-i] = fc
+			}
+			originalMaps := buildCoverMap(tt.coverages)
+			reversedMaps := buildCoverMap(reversed)
+			for _, lu := range tt.lookups {
+				got := lookupCoverage(lu.complexity, originalMaps)
+				if got != lu.want {
+					t.Errorf("original order: lookupCoverage(%s:%d %s) = %f, want %f",
+						lu.complexity.File, lu.complexity.Line,
+						lu.complexity.Function, got, lu.want)
+				}
+				got = lookupCoverage(lu.complexity, reversedMaps)
+				if got != lu.want {
+					t.Errorf("reversed order: lookupCoverage(%s:%d %s) = %f, want %f",
+						lu.complexity.File, lu.complexity.Line,
+						lu.complexity.Function, got, lu.want)
+				}
+			}
+		})
 	}
 }
 

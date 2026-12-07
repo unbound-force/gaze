@@ -1,6 +1,7 @@
 package crap
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -35,10 +36,13 @@ func BenchmarkBuildSummary(b *testing.B) {
 }
 
 func BenchmarkBuildCoverMap(b *testing.B) {
+	// Distinct FuncName values exercise the named tiers (exactNamed,
+	// baseNamed); empty names would mirror the positional tiers.
 	coverages := make([]FuncCoverage, 200)
 	for i := range coverages {
 		coverages[i] = FuncCoverage{
 			File:       "file.go",
+			FuncName:   fmt.Sprintf("Func%d", i),
 			StartLine:  i + 1,
 			Percentage: float64(i) / 2.0,
 		}
