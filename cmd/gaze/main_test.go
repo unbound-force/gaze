@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/unbound-force/gaze/v2/internal/adapter"
 	"github.com/unbound-force/gaze/v2/internal/aireport"
 	"github.com/unbound-force/gaze/v2/internal/analysis"
 	"github.com/unbound-force/gaze/v2/internal/crap"
@@ -5708,4 +5709,48 @@ func (a *reportTestAdapter) Format(_ context.Context, systemPrompt string, paylo
 		return "", a.Err
 	}
 	return a.Response, nil
+}
+
+// TestRunCrap_ExcludeFromConfig verifies that runCrap reads the
+// analyzer-wide exclude list from .gaze.yaml in the module directory
+// and passes it to crap.Analyze.
+func TestRunCrap_ExcludeFromConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".gaze.yaml"),
+		[]byte("exclude:\n  - \".opencode/**\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedOpts crap.Options
+	var stdout, stderr bytes.Buffer
+	err := runCrap(crapParams{
+		patterns:  []string{"./..."},
+		format:    "text",
+		opts:      crap.DefaultOptions(),
+		moduleDir: dir,
+		stdout:    &stdout,
+		stderr:    &stderr,
+		analyzeFunc: func(_ []string, _ string, o crap.Options) (*crap.Report, error) {
+			capturedOpts = o
+			return &crap.Report{
+				Scores: []crap.Score{{Function: "Foo", Complexity: 1, LineCoverage: 100, CRAP: 1}},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("runCrap returned error: %v", err)
+	}
+	if got := capturedOpts.Exclude; len(got) != 1 || got[0] != ".opencode/**" {
+		t.Errorf("opts.Exclude = %v, want [.opencode/**]", got)
+	}
+}
+
+// TestWireExternalProviders_SetsExclude verifies that the external
+// analyzer path carries the session's exclude list into crap.Options.
+func TestWireExternalProviders_SetsExclude(t *testing.T) {
+	opts := crap.DefaultOptions()
+	wireExternalProviders(&opts, &adapter.Providers{Exclude: []string{"vendor/**"}})
+	if len(opts.Exclude) != 1 || opts.Exclude[0] != "vendor/**" {
+		t.Errorf("opts.Exclude = %v, want [vendor/**]", opts.Exclude)
+	}
 }

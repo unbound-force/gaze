@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/unbound-force/gaze/v2/internal/adapter"
+	"github.com/unbound-force/gaze/v2/internal/config"
+	"github.com/unbound-force/gaze/v2/internal/protocol"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 func TestSession_DiscoverPopulatesTestFiles(t *testing.T) {
@@ -236,5 +239,90 @@ func TestSession_CognitiveComplexityCapabilityDisabled(t *testing.T) {
 
 	if providers.CognitiveComplexity != nil {
 		t.Error("providers.CognitiveComplexity = non-nil, want nil when analyzer lacks cognitive_complexity capability")
+	}
+}
+
+func excludeConfig(patterns ...string) *config.GazeConfig {
+	cfg := config.DefaultConfig()
+	cfg.Exclude = patterns
+	return cfg
+}
+
+func TestSession_InitializeForwardsExclude(t *testing.T) {
+	var stderr bytes.Buffer
+	session := adapter.NewSession(fakeBinaryPath, []string{"--stdio", "--echo-init-params"},
+		"/tmp/project", []string{"./..."}, &stderr, excludeConfig(".opencode/**"))
+
+	providers, err := session.Initialize()
+	if err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if got := providers.Exclude; len(got) != 1 || got[0] != ".opencode/**" {
+		t.Errorf("providers.Exclude = %v, want [.opencode/**]", got)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if params := session.Client().Stderr(); !strings.Contains(params, `"exclude":[".opencode/**"]`) {
+		t.Errorf("initialize params = %q, want exclude list forwarded", params)
+	}
+}
+
+func TestSession_InitializeOmitsEmptyExclude(t *testing.T) {
+	var stderr bytes.Buffer
+	session := adapter.NewSession(fakeBinaryPath, []string{"--stdio", "--echo-init-params"},
+		"/tmp/project", []string{"./..."}, &stderr, nil)
+
+	providers, err := session.Initialize()
+	if err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if providers.Exclude != nil {
+		t.Errorf("providers.Exclude = %v, want nil", providers.Exclude)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	params := session.Client().Stderr()
+	if !strings.Contains(params, "fake_analyzer init params:") {
+		t.Fatalf("initialize params not echoed: %q", params)
+	}
+	if strings.Contains(params, `"exclude"`) {
+		t.Errorf("initialize params = %q, want no exclude key", params)
+	}
+}
+
+func TestSession_ExcludeQualityInputs(t *testing.T) {
+	session := adapter.NewSession(fakeBinaryPath, nil, "/tmp/project", []string{"./..."},
+		nil, excludeConfig(".opencode/**"))
+
+	mappings := []protocol.AssertionMappingData{
+		{TestFunction: "kept", TestFile: "src/a.test.ts"},
+		{TestFunction: "droppedRel", TestFile: ".opencode/b.test.ts"},
+		{TestFunction: "droppedAbs", TestFile: "/tmp/project/.opencode/c.test.ts"},
+	}
+	results := []taxonomy.AnalysisResult{
+		{Target: taxonomy.FunctionTarget{Function: "kept", Location: "/tmp/project/src/a.ts:1"}},
+		{Target: taxonomy.FunctionTarget{Function: "dropped", Location: ".opencode/b.ts:3:2"}},
+		{Target: taxonomy.FunctionTarget{Function: "noLocation"}},
+	}
+
+	gotM, gotR := session.ExcludeQualityInputs(mappings, results)
+	if len(gotM) != 1 || gotM[0].TestFunction != "kept" {
+		t.Errorf("mappings = %+v, want only kept", gotM)
+	}
+	if len(gotR) != 2 || gotR[0].Target.Function != "kept" || gotR[1].Target.Function != "noLocation" {
+		t.Errorf("results = %+v, want kept and noLocation", gotR)
+	}
+}
+
+func TestSession_ExcludeQualityInputs_NoConfig(t *testing.T) {
+	session := adapter.NewSession(fakeBinaryPath, nil, "/tmp/project", nil, nil, nil)
+	mappings := []protocol.AssertionMappingData{{TestFile: ".opencode/b.test.ts"}}
+	results := []taxonomy.AnalysisResult{{Target: taxonomy.FunctionTarget{Location: ".opencode/b.ts:1"}}}
+
+	gotM, gotR := session.ExcludeQualityInputs(mappings, results)
+	if len(gotM) != 1 || len(gotR) != 1 {
+		t.Errorf("inputs changed with no exclude list: %d mappings, %d results", len(gotM), len(gotR))
 	}
 }

@@ -438,3 +438,51 @@ func TestFindModuleRoot_NestedModules(t *testing.T) {
 		t.Errorf("FindModuleRoot(%q) = %q, want %q (nearest ancestor with go.mod)", deepDir, got, subDir)
 	}
 }
+
+// writeExcludeModule creates a temp module with packages kept/ and gen/.
+func writeExcludeModule(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":       "module example.com/excl\n\ngo 1.21\n",
+		"kept/a.go":    "package kept\n\nfunc A() int { return 1 }\n",
+		"gen/b.go":     "package gen\n\nfunc B() int { return 2 }\n",
+		"mixed/c.go":   "package mixed\n\nfunc C() int { return 3 }\n",
+		"mixed/c_x.go": "package mixed\n\nfunc D() int { return 4 }\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestExcludePackages_DropsFullyExcludedPackages(t *testing.T) {
+	dir := writeExcludeModule(t)
+	in := []string{"example.com/excl/kept", "example.com/excl/gen", "example.com/excl/mixed"}
+
+	got, err := loader.ExcludePackages(in, dir, []string{"gen/**", "mixed/c_x.go"})
+	if err != nil {
+		t.Fatalf("ExcludePackages: %v", err)
+	}
+	want := []string{"example.com/excl/kept", "example.com/excl/mixed"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("ExcludePackages = %v, want %v (partially excluded package kept)", got, want)
+	}
+}
+
+func TestExcludePackages_EmptyExcludeReturnsInput(t *testing.T) {
+	in := []string{"does/not/exist"}
+	got, err := loader.ExcludePackages(in, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("ExcludePackages: %v", err)
+	}
+	if len(got) != 1 || got[0] != in[0] {
+		t.Errorf("ExcludePackages = %v, want input unchanged", got)
+	}
+}

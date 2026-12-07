@@ -12,6 +12,8 @@ import (
 
 	"github.com/charmbracelet/log"
 	"golang.org/x/tools/go/packages"
+
+	"github.com/unbound-force/gaze/v2/internal/pathglob"
 )
 
 // LoadMode is the minimum set of flags needed for SSA-ready analysis.
@@ -191,6 +193,52 @@ func ResolvePackagePaths(patterns []string, moduleDir string, stderr io.Writer) 
 		pkgPaths = append(pkgPaths, pkg.PkgPath)
 	}
 	return pkgPaths, nil
+}
+
+// ExcludePackages returns pkgPaths without the packages whose Go source
+// files (relative to moduleDir) all match an exclude pattern (package
+// pathglob syntax). A package with no Go files, or one with at least one
+// file outside the exclude list, is kept. When exclude is empty, pkgPaths
+// is returned unchanged and no packages are loaded.
+func ExcludePackages(pkgPaths []string, moduleDir string, exclude []string) ([]string, error) {
+	if len(exclude) == 0 || len(pkgPaths) == 0 {
+		return pkgPaths, nil
+	}
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles,
+		Dir:  moduleDir,
+	}
+	pkgs, err := packages.Load(cfg, pkgPaths...)
+	if err != nil {
+		return nil, fmt.Errorf("loading packages for exclude filter: %w", err)
+	}
+	excluded := make(map[string]bool)
+	for _, pkg := range pkgs {
+		if allFilesExcluded(pkg.GoFiles, moduleDir, exclude) {
+			excluded[pkg.PkgPath] = true
+		}
+	}
+	kept := make([]string, 0, len(pkgPaths))
+	for _, p := range pkgPaths {
+		if !excluded[p] {
+			kept = append(kept, p)
+		}
+	}
+	return kept, nil
+}
+
+// allFilesExcluded reports whether files is non-empty and every file
+// matches an exclude pattern.
+func allFilesExcluded(files []string, moduleDir string, exclude []string) bool {
+	if len(files) == 0 {
+		return false
+	}
+	for _, f := range files {
+		if !pathglob.MatchAny(exclude, pathglob.Rel(moduleDir, f)) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsMainPkg checks if a package path resolves to package main.

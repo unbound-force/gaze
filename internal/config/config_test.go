@@ -503,3 +503,47 @@ func TestLoad_ZeroIncidental(t *testing.T) {
 		t.Errorf("error = %q, want to contain %q", err, want)
 	}
 }
+
+func TestDefaultConfig_ExcludeEmpty(t *testing.T) {
+	if got := DefaultConfig().Exclude; len(got) != 0 {
+		t.Errorf("DefaultConfig().Exclude = %v, want empty", got)
+	}
+}
+
+func TestLoad_Exclude(t *testing.T) {
+	cfg, err := Load(filepath.Join("testdata", "exclude.yaml"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{".opencode/**", "gen/*.go"}
+	if len(cfg.Exclude) != len(want) {
+		t.Fatalf("Exclude = %v, want %v", cfg.Exclude, want)
+	}
+	for i := range want {
+		if cfg.Exclude[i] != want[i] {
+			t.Errorf("Exclude[%d] = %q, want %q", i, cfg.Exclude[i], want[i])
+		}
+	}
+}
+
+func TestLoad_InvalidExcludePattern(t *testing.T) {
+	_, err := Load(filepath.Join("testdata", "invalid-exclude.yaml"))
+	if err == nil {
+		t.Fatal("expected error for malformed exclude pattern, got nil")
+	}
+	for _, want := range []string{"exclude[1]", "src/[bad"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want to contain %q", err, want)
+		}
+	}
+}
+
+func TestLoad_AbsoluteExcludePattern(t *testing.T) {
+	_, err := Load(filepath.Join("testdata", "absolute-exclude.yaml"))
+	if err == nil {
+		t.Fatal("expected error for absolute exclude pattern, got nil")
+	}
+	if !strings.Contains(err.Error(), "relative to the project root") {
+		t.Errorf("error = %q, want relative-path message", err)
+	}
+}

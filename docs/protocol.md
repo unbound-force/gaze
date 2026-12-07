@@ -1,6 +1,6 @@
 # Gaze Analyzer Protocol Specification
 
-**Version**: 1.2.0
+**Version**: 1.3.0
 **Transport**: JSON-RPC 2.0 over stdin/stdout
 
 ## Overview
@@ -110,7 +110,8 @@ Handshake method. Must be the first method called. Returns the analyzer's capabi
 ```json
 {
   "root_path": "/absolute/path/to/project",
-  "config": {}
+  "config": {},
+  "exclude": [".opencode/**"]
 }
 ```
 
@@ -118,6 +119,9 @@ Handshake method. Must be the first method called. Returns the analyzer's capabi
 |-------|------|----------|-------------|
 | `root_path` | string | yes | Absolute path to the project root |
 | `config` | object | no | Analyzer-specific config from `.gaze.yaml` |
+| `exclude` | string[] | no | Glob patterns, relative to `root_path`, from the `.gaze.yaml` `exclude` key (since 1.3.0). Omitted when empty. |
+
+**Exclude semantics** (since 1.3.0): analyzers SHOULD leave files matching any `exclude` pattern out of every later method in the session, `discover` included, in addition to the paths they already prune (such as `node_modules`). `**` as a whole path segment matches zero or more directories anywhere in a pattern; other segments use shell-style globbing (`*`, `?`, `[...]`) where `*` does not cross `/`; a pattern without `/` also matches the file's base name. Gaze removes excluded functions and tests from the results itself, so an analyzer that ignores the field still yields correct scores; honoring it only saves the analyzer work.
 
 **Response result**:
 
@@ -131,7 +135,7 @@ Handshake method. Must be the first method called. Returns the analyzer's capabi
     "doc_coverage": false,
     "cognitive_complexity": false
   },
-  "protocol_version": "1.2.0",
+  "protocol_version": "1.3.0",
   "analyzer_name": "snake-eyes",
   "language": "python",
   "language_version": "3.12.0"
@@ -717,6 +721,10 @@ analyzers:
   rust:
     command: /usr/local/bin/gaze-analyzer-rust
     args: ["--stdio", "--edition=2021"]
+
+# Forwarded to the analyzer in initialize (since 1.3.0)
+exclude:
+  - ".opencode/**"
 ```
 
 ### CLI Flags
@@ -751,7 +759,7 @@ def handle(request):
     if method == "initialize":
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "capabilities": {"discover": False, "test_mapping": False, "classify_signals": False, "streaming": False, "doc_coverage": False, "cognitive_complexity": False},
-            "protocol_version": "1.2.0",
+            "protocol_version": "1.3.0",
             "analyzer_name": "minimal-python",
             "language": "python"
         }}

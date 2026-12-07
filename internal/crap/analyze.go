@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/unbound-force/gaze/v2/internal/pathglob"
 )
 
 // Options configures CRAP analysis.
@@ -56,6 +58,12 @@ type Options struct {
 	// functions exceeding the cognitive complexity gate. When 0, the
 	// exceeded count is not tracked. Default: 0.
 	CognitiveComplexityThreshold int
+
+	// Exclude is a list of glob patterns (package pathglob syntax),
+	// relative to the module root. Scores whose file matches any
+	// pattern are dropped before the summary is built, so they count
+	// toward no CRAP, GazeCRAP or cognitive metric. Default: empty.
+	Exclude []string
 }
 
 // ContractCoverageInfo carries contract coverage data from the
@@ -160,6 +168,9 @@ func Analyze(patterns []string, moduleDir string, opts Options) (*Report, error)
 		}
 	}
 
+	// Step 5c: Drop functions in excluded files before summarizing.
+	scores = excludeScores(scores, moduleDir, opts.Exclude)
+
 	// Step 6: Build summary.
 	summary := buildSummary(scores, opts, ssaDegradedPkgs)
 
@@ -167,6 +178,23 @@ func Analyze(patterns []string, moduleDir string, opts Options) (*Report, error)
 		Scores:  scores,
 		Summary: summary,
 	}, nil
+}
+
+// excludeScores returns scores without the entries whose file matches
+// any of the exclude patterns. File paths may be module-relative or
+// absolute. The input slice is returned unchanged when exclude is empty.
+func excludeScores(scores []Score, moduleDir string, exclude []string) []Score {
+	if len(exclude) == 0 {
+		return scores
+	}
+	kept := scores[:0]
+	for _, s := range scores {
+		if pathglob.MatchAny(exclude, pathglob.Rel(moduleDir, s.File)) {
+			continue
+		}
+		kept = append(kept, s)
+	}
+	return kept
 }
 
 // applyCognitiveComplexity enriches scores with cognitive complexity and

@@ -22,6 +22,7 @@
 //	--no-classify-signals Disable classify_signals capability in initialize response
 //	--no-cognitive-complexity Disable cognitive_complexity capability in initialize response
 //	--unclassified-effect Add an unclassified ContainerMutation effect to "add" in the analyze response
+//	--echo-init-params    Write the raw initialize params to stderr
 //	--multi-target-mapping Swap the analyze/test_mapping/discover fixtures to one test whose
 //	                       mappings reference two targets (multi-target determinism tests)
 package main
@@ -81,6 +82,7 @@ func main() {
 	flag.BoolVar(&options.reportCounts, "report-counts", false, "write per-method invocation counts to stderr at EOF")
 	flag.BoolVar(&options.multiTargetMapping, "multi-target-mapping", false, "swap analyze/test_mapping/discover fixtures to one test whose mappings reference two targets")
 	noClassifySignals := flag.Bool("no-classify-signals", false, "disable classify_signals capability in initialize response")
+	echoInitParams := flag.Bool("echo-init-params", false, "write the raw initialize params to stderr")
 	unclassifiedEffect := flag.Bool("unclassified-effect", false, "add an unclassified ContainerMutation effect to \"add\" in the analyze response")
 	flag.Parse()
 
@@ -107,6 +109,10 @@ func main() {
 			continue
 		}
 		options.methodCounts[req.Method]++
+
+		if *echoInitParams && req.Method == "initialize" {
+			_, _ = fmt.Fprintf(os.Stderr, "fake_analyzer init params: %s\n", req.Params)
+		}
 
 		// Handle --malformed-json: return garbage for first non-initialize request.
 		if *malformedJSON && pastInitialize {
@@ -185,7 +191,7 @@ func handleRequest(req request, streaming, noDocCoverage, noClassifySignals, noC
 					"doc_coverage":         !noDocCoverage,
 					"cognitive_complexity": !noCognitiveComplexity,
 				},
-				"protocol_version": "1.2.0",
+				"protocol_version": "1.3.0",
 				"analyzer_name":    "fake-analyzer",
 				"language":         "python",
 				"language_version": "3.12.0",
