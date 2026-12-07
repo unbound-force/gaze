@@ -52,6 +52,19 @@ nested coverage generation refused: GAZE_COVERAGE_RUN is set, so this process al
 
 Pass a pre-generated profile via `--coverprofile` to run inside such an environment. Normal (non-nested) runs are unaffected.
 
+### Coverage matching
+
+Gaze attaches per-function line coverage to each complexity entry by trying four lookup keys, from most to least specific. The order matters when coverage and complexity data disagree on file paths or function names, and when two functions start on the same line. The keys, in lookup order:
+
+1. Exact file path, start line, and function name
+2. Exact file path and start line (positional)
+3. File basename, start line, and function name
+4. File basename and start line (positional)
+
+Each tier is gated on uniqueness: a key is used only when exactly one coverage entry maps to it. When two or more entries share a key — two functions starting on the same line, two same-basename files with entries at the same line, or one entry reported twice — the key is ambiguous and the lookup falls through to the next tier. Gaze compares function names by exact string equality; no normalization or fuzzy matching is performed.
+
+Two function declarations in one Go file start on the same line only in unformatted code, so gofmt'd projects keep every positional key unambiguous. In TypeScript and JavaScript, chained callbacks such as `rows.filter((r) => r.active).map((r) => r.id)` routinely declare two functions on one line; when names match, each function receives its own percentage through the name-keyed tiers, and a function whose name matches no coverage entry falls through to 0%. That 0% fallthrough is the general rule whenever no tier yields a usable key: a conservative result that can raise a CRAP score but never hide risk.
+
 Baseline detection order:
 
 1. `--baseline FILE` → use specified path (error if not found or empty)

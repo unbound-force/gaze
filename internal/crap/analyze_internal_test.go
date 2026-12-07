@@ -20,13 +20,23 @@ func makeStat(pkg, fn, file string, line, complexity int) FunctionComplexity {
 	}
 }
 
-// makeCoverMap constructs a coverMaps for testing from file:line -> pct pairs.
+// makeCoverMap constructs a coverMaps for testing from file:line -> pct
+// pairs. It is a thin adapter over the real buildCoverMap: each pair becomes
+// a synthetic FuncCoverage with an empty FuncName, so the named tiers miss
+// the named complexity stats and the positional tiers serve every lookup —
+// the join shape the computeScores call sites exercise. The signature is
+// unchanged, so existing call sites stay byte-identical.
 func makeCoverMap(entries map[coverKey]float64) coverMaps {
-	base := make(map[coverKey]float64, len(entries))
-	for k, v := range entries {
-		base[coverKey{file: filepath.Base(k.file), line: k.line}] = v
+	coverages := make([]FuncCoverage, 0, len(entries))
+	for k, pct := range entries {
+		coverages = append(coverages, FuncCoverage{
+			File:       k.file,
+			StartLine:  k.line,
+			FuncName:   "",
+			Percentage: pct,
+		})
 	}
-	return coverMaps{exact: entries, basename: base}
+	return buildCoverMap(coverages)
 }
 
 func TestComputeScores_BasicCRAP(t *testing.T) {
