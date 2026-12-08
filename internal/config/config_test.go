@@ -547,3 +547,56 @@ func TestLoad_AbsoluteExcludePattern(t *testing.T) {
 		t.Errorf("error = %q, want relative-path message", err)
 	}
 }
+
+func TestValidateExclude(t *testing.T) {
+	if err := validateExclude(nil); err != nil {
+		t.Errorf("validateExclude(nil) = %v, want nil", err)
+	}
+	if err := validateExclude([]string{".opencode/**", "**/gen/*.go"}); err != nil {
+		t.Errorf("validateExclude(valid) = %v, want nil", err)
+	}
+	err := validateExclude([]string{".opencode/**", "/abs/path"})
+	if err == nil {
+		t.Fatal("validateExclude(absolute pattern) = nil, want error")
+	}
+	for _, want := range []string{"exclude[1]", "relative to the project root"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want to contain %q", err, want)
+		}
+	}
+}
+
+func TestApplyDocScanTimeout(t *testing.T) {
+	// Empty string leaves the default timeout untouched.
+	cfg := DefaultConfig()
+	want := cfg.Classification.DocScan.Timeout
+	if err := applyDocScanTimeout(cfg); err != nil {
+		t.Fatalf("applyDocScanTimeout(empty) = %v, want nil", err)
+	}
+	if cfg.Classification.DocScan.Timeout != want {
+		t.Errorf("Timeout = %v, want unchanged %v",
+			cfg.Classification.DocScan.Timeout, want)
+	}
+
+	// A valid duration is applied.
+	cfg = DefaultConfig()
+	cfg.Classification.DocScan.TimeoutStr = "45s"
+	if err := applyDocScanTimeout(cfg); err != nil {
+		t.Fatalf("applyDocScanTimeout(45s) = %v, want nil", err)
+	}
+	if cfg.Classification.DocScan.Timeout != 45*time.Second {
+		t.Errorf("Timeout = %v, want 45s", cfg.Classification.DocScan.Timeout)
+	}
+
+	// An invalid duration reports the offending value.
+	cfg = DefaultConfig()
+	cfg.Classification.DocScan.TimeoutStr = "not-a-duration"
+	err := applyDocScanTimeout(cfg)
+	if err == nil {
+		t.Fatal("applyDocScanTimeout(invalid) = nil, want error")
+	}
+	if !strings.Contains(err.Error(), "parsing doc_scan.timeout") {
+		t.Errorf("error = %q, want to contain %q",
+			err, "parsing doc_scan.timeout")
+	}
+}

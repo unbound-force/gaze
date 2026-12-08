@@ -222,21 +222,45 @@ func Load(path string) (*GazeConfig, error) {
 	}
 
 	// Validate analyzer-wide exclude patterns.
-	for i, pattern := range cfg.Exclude {
-		if err := pathglob.Validate(pattern); err != nil {
-			return nil, fmt.Errorf("exclude[%d]: %w", i, err)
-		}
+	if err := validateExclude(cfg.Exclude); err != nil {
+		return nil, err
 	}
 
 	// Parse timeout string if provided.
-	if cfg.Classification.DocScan.TimeoutStr != "" {
-		d, err := time.ParseDuration(cfg.Classification.DocScan.TimeoutStr)
-		if err != nil {
-			return nil, fmt.Errorf("parsing doc_scan.timeout %q: %w",
-				cfg.Classification.DocScan.TimeoutStr, err)
-		}
-		cfg.Classification.DocScan.Timeout = d
+	if err := applyDocScanTimeout(cfg); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
+}
+
+// validateExclude rejects analyzer-wide exclude patterns that are not
+// valid globs relative to the project root. It is extracted from Load so
+// Load's cyclomatic complexity stays well below the GazeCRAP threshold —
+// complexity alone floors GazeCRAP, so no amount of coverage can
+// compensate for a Load that grows past it.
+func validateExclude(patterns []string) error {
+	for i, pattern := range patterns {
+		if err := pathglob.Validate(pattern); err != nil {
+			return fmt.Errorf("exclude[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// applyDocScanTimeout parses cfg.Classification.DocScan.TimeoutStr, when
+// set, into cfg.Classification.DocScan.Timeout. It is a no-op when the
+// string is empty. Like validateExclude, it is extracted from Load so
+// Load's cyclomatic complexity stays well below the GazeCRAP threshold.
+func applyDocScanTimeout(cfg *GazeConfig) error {
+	if cfg.Classification.DocScan.TimeoutStr == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(cfg.Classification.DocScan.TimeoutStr)
+	if err != nil {
+		return fmt.Errorf("parsing doc_scan.timeout %q: %w",
+			cfg.Classification.DocScan.TimeoutStr, err)
+	}
+	cfg.Classification.DocScan.Timeout = d
+	return nil
 }
