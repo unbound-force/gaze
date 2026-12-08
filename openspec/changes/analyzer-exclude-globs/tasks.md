@@ -23,4 +23,4 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Run the CI-equivalent build, vet, lint and `go test -race -count=1` commands from `.github/workflows/`
+- [x] 5.1 Run the CI-equivalent build, vet, lint and `go test -race -count=1` commands from `.github/workflows/`
