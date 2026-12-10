@@ -40,7 +40,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26"
 
       - name: Build Gaze
         run: go build -o gaze ./cmd/gaze
@@ -86,7 +86,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26"
 
       - name: Build
         run: go build -o gaze ./cmd/gaze
@@ -194,7 +194,7 @@ unset threshold input arrives as `0` and is enforced, so a caller pinned below
 | `opencode-version` | string | no | `1.19.0` | opencode-ai npm version to install. |
 | `gaze-version` | string | no | `v2.8.0` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
 | `build-from-source` | boolean | no | `false` | Build gaze from the checked-out tree instead of installing `gaze-version`. Intended only for the gaze repository's own dogfood job; fails unless the checked-out module is `github.com/unbound-force/gaze/v2`. |
-| `go-version` | string | no | `1.25` | Go toolchain version for the report job. |
+| `go-version` | string | no | `1.26` | Go toolchain version for the report job. |
 | `analyzer` | string | no | `""` | External analyzer binary (e.g. `gaze-analyzer-typescript`, `gaze-analyzer-python`). When set, the report runs `gaze report <packages> --analyzer=<analyzer>` and `coverprofile` is omitted — the analyzer reads coverage from the artifact contents. |
 | `language` | string | no | `""` | Language override passed as `--language` when non-empty. |
 | `packages` | string | no | `./...` | Package pattern to analyze (e.g. `./src/...` to exclude scaffolded `.opencode/` code). Replaces the hard-coded `./...` positional argument. |
@@ -384,7 +384,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26"
       - name: Test with coverage
         run: go test -race -count=1 -short -coverprofile=coverage.out ./...
       - name: Upload coverage

@@ -57,7 +57,7 @@ cd gaze
 go build -o gaze ./cmd/gaze
 ```
 
-Requires Go 1.25.0 or later. For platform notes and verification steps, see [Installation](docs/getting-started/installation.md).
+Requires Go 1.26.0 or later. For platform notes and verification steps, see [Installation](docs/getting-started/installation.md).
 
 ### macOS Code Signing
 
