@@ -197,9 +197,9 @@ func TestParseGoModVersion(t *testing.T) {
 		{name: "major.minor.patch pre-release", content: "go 1.25.0-rc1\n", wantVersion: "1.25.0-rc1"},
 		{name: "trailing whitespace stripped", content: "go 1.25   \n", wantVersion: "1.25"},
 		{name: "CRLF carriage return stripped", content: "go 1.24\r\n", wantVersion: "1.24"},
-		{name: "no go directive", content: "module test\n", wantVersion: "1.25", wantFellBack: true},
-		{name: "garbage directive value", content: "go banana\n", wantVersion: "1.25", wantFellBack: true},
-		{name: "directive value with trailing comment", content: "go 1.25\" # note\n", wantVersion: "1.25", wantFellBack: true},
+		{name: "no go directive", content: "module test\n", wantVersion: "1.26", wantFellBack: true},
+		{name: "garbage directive value", content: "go banana\n", wantVersion: "1.26", wantFellBack: true},
+		{name: "directive value with trailing comment", content: "go 1.25\" # note\n", wantVersion: "1.26", wantFellBack: true},
 	}
 
 	for _, tt := range tests {
@@ -881,8 +881,8 @@ func TestRun_CI_UnparseableDirectiveFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading generated workflow: %v", err)
 	}
-	if s := string(content); !strings.Contains(s, "go-version: \"1.25\"") {
-		t.Errorf("generated workflow missing fallback go-version \"1.25\":\n%s", s)
+	if s := string(content); !strings.Contains(s, "go-version: \"1.26\"") {
+		t.Errorf("generated workflow missing fallback go-version \"1.26\":\n%s", s)
 	}
 	if output := buf.String(); !strings.Contains(output, "Warning: no readable `go` directive in go.mod") {
 		t.Errorf("expected fallback warning, got:\n%s", output)

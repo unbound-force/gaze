@@ -92,7 +92,7 @@ func TestReleaseWorkflow_CallsShip(t *testing.T) {
 
 	wantWith := map[string]string{
 		"tag":                   "${{ inputs.tag }}",
-		"ci_checks":             `["Unit + Integration Tests (Go 1.24)", "Unit + Integration Tests (Go 1.25)", "MegaLinter"]`,
+		"ci_checks":             `["Unit + Integration Tests (Go 1.26)", "MegaLinter"]`,
 		"allow_prerelease":      "true",
 		"skip_semver_check":     "${{ inputs.skip_semver_check }}",
 		"skip_ci_checks":        "${{ inputs.skip_ci_checks }}",

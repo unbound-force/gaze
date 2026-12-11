@@ -469,7 +469,7 @@ func TestCIWorkflow_ReusableExternalAnalyzerInputs(t *testing.T) {
 		{name: "coverage-artifact", wantType: "string", wantRequired: true},
 		{name: "coverprofile", wantType: "string", wantDefault: "coverage.out"},
 		{name: "opencode-version", wantType: "string", wantDefault: "1.19.0"},
-		{name: "go-version", wantType: "string", wantDefault: "1.25"},
+		{name: "go-version", wantType: "string", wantDefault: "1.26"},
 		{name: "build-from-source", wantType: "boolean", wantDefault: "false"},
 		{name: "gaze-version", wantType: "string"},
 		{name: "model", wantType: "string"},
