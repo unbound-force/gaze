@@ -4,7 +4,11 @@
 // to an external AI adapter (claude, gemini, ollama, or opencode).
 package aireport
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
+)
 
 // ReportSummary holds pre-extracted threshold-relevant metric values from
 // the analysis pipeline. It is populated during Run() so that
@@ -39,6 +43,21 @@ type ReportSummary struct {
 	// SSADegradedPackages lists the package paths where SSA
 	// construction failed.
 	SSADegradedPackages []string
+
+	// SSADegradedDetails is the cause-bearing, index-aligned companion
+	// of SSADegradedPackages: both lists carry the same package at
+	// position i, and the detail entry at i adds that package's
+	// degradation cause (see taxonomy.SSADegradedPackage). Populated
+	// together with SSADegradedPackages and present only when at least
+	// one package degraded; omitted otherwise. Consumers that read only
+	// SSADegradedPackages keep working.
+	SSADegradedDetails []taxonomy.SSADegradedPackage `json:"ssa_degraded_details,omitempty"`
+
+	// SSAAllDegraded is true when SSA construction failed for every
+	// analyzed package in the run, signalling a tooling limitation
+	// rather than a coverage gap. Present only when true; a clean run
+	// or a partially degraded run omits the field entirely.
+	SSAAllDegraded bool `json:"ssa_all_degraded,omitempty"`
 
 	// Contractual is the number of side effects classified as
 	// contractual across all analyzed packages.
