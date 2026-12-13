@@ -91,6 +91,21 @@ type crapStepResult struct {
 	GazeCRAPload        *int
 	TotalFunctions      int
 	SSADegradedPackages []string
+
+	// SSADegradedDetails is the cause-bearing, index-aligned companion of
+	// SSADegradedPackages: entry i pairs the package at SSADegradedPackages[i]
+	// with its degradation cause (taxonomy.SSADegradedPackage, FR-007).
+	// Copied verbatim from crap.Summary.SSADegradedDetails; empty until
+	// Phase 4 (T019/T020) threads per-package causes from the
+	// contract-coverage provider through crap.Options into Summary.
+	SSADegradedDetails []taxonomy.SSADegradedPackage
+
+	// SSAAllDegraded mirrors crap.Summary.SSAAllDegraded (FR-009): true when
+	// every analyzable package degraded. Plain bool per the single
+	// nullability contract (spec-review advisory); false until Phase 5
+	// (T025) derives the flag in crap.Analyze against the attempted-package
+	// count.
+	SSAAllDegraded bool
 }
 
 // runCRAPStep runs the CRAP analysis pipeline and returns the JSON output
@@ -135,6 +150,8 @@ func runCRAPStep(patterns []string, moduleDir string, coverProfile string, stder
 		GazeCRAPload:        rpt.Summary.GazeCRAPload,
 		TotalFunctions:      rpt.Summary.TotalFunctions,
 		SSADegradedPackages: rpt.Summary.SSADegradedPackages,
+		SSADegradedDetails:  rpt.Summary.SSADegradedDetails,
+		SSAAllDegraded:      rpt.Summary.SSAAllDegraded,
 	}
 	return res, nil
 }
@@ -145,8 +162,27 @@ type qualityStepResult struct {
 	AvgContractCoverage *int
 	SSADegraded         bool
 	SSADegradedPackages []string
-	SkippedTests        int
-	SkippedTestNames    []string
+
+	// SSADegradedDetails is the cause-bearing, index-aligned companion of
+	// SSADegradedPackages: entry i pairs the package at
+	// SSADegradedPackages[i] with its degradation cause
+	// (taxonomy.SSADegradedPackage, FR-007). Copied verbatim from the
+	// step-level taxonomy.PackageSummary — the same object serialized into
+	// the quality JSON; empty until Phase 4 (T017) populates per-package
+	// causes in quality.Assess and the per-package loop aggregates them
+	// onto the summary.
+	SSADegradedDetails []taxonomy.SSADegradedPackage
+
+	// SSAAllDegraded is true when every analyzable package degraded
+	// (FR-009) — a tooling limitation rather than a coverage gap. Plain
+	// bool per the single nullability contract (spec-review advisory);
+	// copied verbatim from the step-level taxonomy.PackageSummary and
+	// false until Phase 5 (T026) derives it from the degraded and
+	// attempted package counts.
+	SSAAllDegraded bool
+
+	SkippedTests     int
+	SkippedTestNames []string
 }
 
 // runQualityStep runs the quality pipeline across all matched packages and
@@ -216,6 +252,8 @@ func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps 
 		AvgContractCoverage: intPtr(avgCov),
 		SSADegraded:         len(degradedPkgs) > 0,
 		SSADegradedPackages: degradedPkgs,
+		SSADegradedDetails:  summary.SSADegradedDetails,
+		SSAAllDegraded:      summary.SSAAllDegraded,
 		SkippedTests:        totalSkipped,
 		SkippedTestNames:    allSkippedNames,
 	}, nil
