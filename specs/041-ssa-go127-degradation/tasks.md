@@ -18,8 +18,8 @@
 
 **Purpose**: Capture baselines and verify starting state
 
-- [ ] T001 Capture pre-change baselines: run `go list -m golang.org/x/tools`, `go test -race -count=1 -short ./...` coverage package percents for `internal/crap`, `internal/provider/goprovider`, `internal/quality`, `internal/aireport`, `internal/taxonomy`, and `gaze crap --format=json ./...` CRAPload/GazeCRAPload numbers; save to task artifact for gate comparison
-- [ ] T002 Verify starting state: confirm `go.mod` is `go 1.25.0` + `x/tools v0.43.0`, `.github/workflows/test.yml` matrix is `["1.24","1.25"]` in both jobs, and `internal/taxonomy/types.go` / `internal/crap/crap.go` have no `SSADegradedDetails` fields
+- [x] T001 Capture pre-change baselines: run `go list -m golang.org/x/tools`, `go test -race -count=1 -short ./...` coverage package percents for `internal/crap`, `internal/provider/goprovider`, `internal/quality`, `internal/aireport`, `internal/taxonomy`, and `gaze crap --format=json ./...` CRAPload/GazeCRAPload numbers; save to task artifact for gate comparison
+- [x] T002 Verify starting state: confirm `go.mod` is `go 1.25.0` + `x/tools v0.43.0`, `.github/workflows/test.yml` matrix is `["1.24","1.25"]` in both jobs, and `internal/taxonomy/types.go` / `internal/crap/crap.go` have no `SSADegradedDetails` fields
 
 ---
 
@@ -29,12 +29,14 @@
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T003 [P] Add `SSADegradedPackage` struct in `internal/taxonomy/types.go` with `Package string json:"package"` and `Cause string json:"cause"`, GoDoc, placed near `PackageSummary` (preferred shared location per R3/R4)
-- [ ] T004 Add `SSADegradedDetails []SSADegradedPackage json:"ssa_degraded_details,omitempty"` and `SSAAllDegraded bool json:"ssa_all_degraded,omitempty"` to `taxonomy.PackageSummary` in `internal/taxonomy/types.go`, preserving existing `SSADegradedPackages` and `SSADegraded`
-- [ ] T005 Add `SSADegradedDetails []SSADegradedPackage json:"ssa_degraded_details,omitempty"` and `SSAAllDegraded *bool json:"ssa_all_degraded,omitempty"` to `crap.Summary` in `internal/crap/crap.go` (pointer form for omitempty per data-model.md §2.1)
-- [ ] T006 Add `SSADegradedDetails []SSADegradedPackage` and `SSAAllDegraded *bool` to `crap.Options` in `internal/crap/analyze.go`
-- [ ] T007 Update `internal/report/schema.go` — add `SSADegradedPackage` definition and `ssa_degraded_details` / `ssa_all_degraded` to `CrapReport` and `QualitySchema` (contracts/degraded-json.md)
-- [ ] T008 Mirror degraded fields into report pipeline: add `SSADegradedDetails` + `SSAAllDegraded` to `internal/aireport/payload.go` ReportPayload summary and `internal/aireport/compact.go` compact payload, and carry-through fields in `internal/aireport/runner_steps.go` step results
+- [x] T003 [P] Add `SSADegradedPackage` struct in `internal/taxonomy/types.go` with `Package string json:"package"` and `Cause string json:"cause"`, GoDoc, placed near `PackageSummary` (preferred shared location per R3/R4)
+- [x] T004 Add `SSADegradedDetails []SSADegradedPackage json:"ssa_degraded_details,omitempty"` and `SSAAllDegraded bool json:"ssa_all_degraded,omitempty"` to `taxonomy.PackageSummary` in `internal/taxonomy/types.go`, preserving existing `SSADegradedPackages` and `SSADegraded`
+- [x] T005 Add `SSADegradedDetails []SSADegradedPackage json:"ssa_degraded_details,omitempty"` and `SSAAllDegraded bool json:"ssa_all_degraded,omitempty"` to `crap.Summary` in `internal/crap/crap.go` (single nullability contract per spec-review advisory: plain `bool` + `omitempty`, byte-identical JSON to the contract's `*bool` prose — nil-vs-false never distinguished)
+- [x] T006 Add `SSADegradedDetails []SSADegradedPackage` and `SSAAllDegraded bool` to `crap.Options` in `internal/crap/analyze.go` (single nullability contract per spec-review advisory)
+- [x] T007 Update `internal/report/schema.go` — add `SSADegradedPackage` definition and `ssa_degraded_details` / `ssa_all_degraded` to `CrapReport` and `QualitySchema` (contracts/degraded-json.md)
+- [x] T008a Mirror degraded fields into report pipeline: add `SSADegradedDetails` + `SSAAllDegraded` to `internal/aireport/payload.go` ReportPayload summary (T008 split per file per spec-review advisory)
+- [x] T008b Mirror degraded fields into report pipeline: add `SSADegradedDetails` + `SSAAllDegraded` to `internal/aireport/compact.go` compact payload (T008 split per file per spec-review advisory)
+- [x] T008c Mirror degraded fields into report pipeline: add degraded carry-through fields in `internal/aireport/runner_steps.go` step results (T008 split per file per spec-review advisory)
 
 **Checkpoint**: Foundation ready — user story implementation can now begin. `go vet ./...` and `go test -race -count=1 -short ./...` pass on foundational types alone (healthy runs produce byte-identical JSON).
 
@@ -47,9 +49,9 @@
 
 ### Implementation for User Story 1
 
-- [ ] T009 [US1] Bump `go` directive in `go.mod` to `go 1.27.5` (per R1; if `actions/setup-go` offers `1.27` as latest patch, directive pins to vibe-check-validated `1.27.5`)
-- [ ] T010 [US1] Bump `golang.org/x/tools` to `v0.54.0` (or latest `v0.54.x` patch carrying Go 1.27 support) in `go.mod`, run `go mod tidy`, verify `go list -m golang.org/x/tools` and `go build ./...` on Go 1.27 toolchain
-- [ ] T011 [US1] Update CI matrix in `.github/workflows/test.yml` — change `go-version: ["1.24", "1.25"]` to `["1.24", "1.25", "1.27"]` in both `unit-and-integration` and `e2e` jobs; keep release-validation guards on `1.25` and threshold check on `1.24` per R2
+- [x] T009 [US1] Bump `go` directive in `go.mod` to `go 1.27.5` (per R1; if `actions/setup-go` offers `1.27` as latest patch, directive pins to vibe-check-validated `1.27.5`)
+- [x] T010 [US1] Bump `golang.org/x/tools` to `v0.54.0` (or latest `v0.54.x` patch carrying Go 1.27 support) in `go.mod`, run `go mod tidy`, verify `go list -m golang.org/x/tools` and `go build ./...` on Go 1.27 toolchain
+- [x] T011 [US1] Update CI matrix in `.github/workflows/test.yml` — change `go-version: ["1.24", "1.25"]` to `["1.24", "1.25", "1.27"]` in both `unit-and-integration` and `e2e` jobs; keep release-validation guards on `1.25` and threshold check on `1.24` per R2
 - [ ] T012 [US1] Verify fix on Go 1.27 module: build `gaze` (`go build -o /tmp/gaze ./cmd/gaze`), run `gaze report` and `gaze crap --coverprofile=... --format=json` against Go 1.27 fixture or `jflowers/gh-hud` clone at `go 1.27.5`; assert SC-001 — zero version-gap degraded packages, `avgContractCoverage` non-nil, quadrant_counts non-zero, no version-gap warning (SC-002)
 - [ ] T013 [US1] Verify no regression on Go 1.24/1.25: run existing test suite on older fixtures, compare CRAP/GazeCRAP/contract coverage within regression tolerances vs T001 baselines; `CI OK` passes on all three matrix entries (SC-006, SC-007)
 
