@@ -4732,17 +4732,19 @@ func loadReportFixture(t *testing.T, name string) *aireport.ReportPayload {
 // aireport.ReportSummary is a compile-time drift guard: adding, removing,
 // retyping, or reordering a field on either side breaks the build.
 type reportFixtureSummary struct {
-	TotalFunctions      int      `json:"total_functions"`
-	CRAPload            *int     `json:"crapload"`
-	GazeCRAPload        *int     `json:"gaze_crapload"`
-	AvgContractCoverage *int     `json:"avg_contract_coverage"`
-	SSADegraded         bool     `json:"ssa_degraded"`
-	SSADegradedPackages []string `json:"ssa_degraded_packages"`
-	Contractual         int      `json:"contractual"`
-	Ambiguous           int      `json:"ambiguous"`
-	Incidental          int      `json:"incidental"`
-	SkippedTests        int      `json:"skipped_tests"`
-	SkippedTestNames    []string `json:"skipped_test_names"`
+	TotalFunctions      int                           `json:"total_functions"`
+	CRAPload            *int                          `json:"crapload"`
+	GazeCRAPload        *int                          `json:"gaze_crapload"`
+	AvgContractCoverage *int                          `json:"avg_contract_coverage"`
+	SSADegraded         bool                          `json:"ssa_degraded"`
+	SSADegradedPackages []string                      `json:"ssa_degraded_packages"`
+	SSADegradedDetails  []taxonomy.SSADegradedPackage `json:"ssa_degraded_details"`
+	SSAAllDegraded      bool                          `json:"ssa_all_degraded"`
+	Contractual         int                           `json:"contractual"`
+	Ambiguous           int                           `json:"ambiguous"`
+	Incidental          int                           `json:"incidental"`
+	SkippedTests        int                           `json:"skipped_tests"`
+	SkippedTestNames    []string                      `json:"skipped_test_names"`
 }
 
 var _ = aireport.ReportSummary(reportFixtureSummary{})
