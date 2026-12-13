@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/unbound-force/gaze/v2/internal/pathglob"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // Options configures CRAP analysis.
@@ -58,6 +59,26 @@ type Options struct {
 	// functions exceeding the cognitive complexity gate. When 0, the
 	// exceeded count is not tracked. Default: 0.
 	CognitiveComplexityThreshold int
+
+	// SSADegradedDetails is the cause-bearing input destined for
+	// Summary.SSADegradedDetails: each entry pairs a degraded
+	// package with its underlying cause (see
+	// taxonomy.SSADegradedPackage) and is index-aligned with the
+	// package paths surfaced as Summary.SSADegradedPackages.
+	// Populated by callers whose contract coverage pipeline observed
+	// per-package SSA degradation; empty means no cause data, and
+	// the summary still reports degraded package names alone.
+	SSADegradedDetails []taxonomy.SSADegradedPackage
+
+	// SSAAllDegraded is the all-degraded input flag destined for
+	// Summary.SSAAllDegraded: true when SSA construction failed for
+	// every analyzed package in the run, signalling a tooling
+	// limitation rather than a coverage gap. Deliberately a plain
+	// bool, not *bool, per the human-approved spec-review advisory
+	// (single nullability contract, mirroring Summary.SSAAllDegraded):
+	// the zero value false means "not all degraded or unknown", so an
+	// unset Options never fabricates the flag.
+	SSAAllDegraded bool
 
 	// Exclude is a list of glob patterns (package pathglob syntax),
 	// relative to the module root. Scores whose file matches any
