@@ -380,6 +380,23 @@ func analyzePackageCoverage(
 	return reports, ""
 }
 
+// sanitizeCause renders a raw SSA-degradation error as a one-line, human
+// readable cause per specs/041-ssa-go127-degradation/contracts/cause-format.md
+// (FR-006): only the first line of the raw error survives, surrounding
+// whitespace is trimmed, absolute paths under moduleDir are replaced with the
+// "."-relative form, non-module absolute paths (GOROOT, GOPATH, GOCACHE, home,
+// /tmp) are scrubbed, control characters and ANSI escape sequences are
+// stripped, and the result is capped at 200 runes, ending in "…" (U+2026) when
+// truncated. An empty or whitespace-only raw error renders as "unknown".
+//
+// TODO(T016): implement per research.md R5. Until then this stub returns the
+// cause unchanged so the contract tests in contract_test.go compile; they are
+// expected to fail red against it.
+func sanitizeCause(cause, moduleDir string) string {
+	/* TODO(T016): implement per research.md R5 */
+	return cause
+}
+
 // classifyResults runs classification on analysis results for a single
 // package. This is a simplified version of the cmd/gaze runClassify
 // that doesn't require the package-main logger or verbose mode.
