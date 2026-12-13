@@ -509,6 +509,21 @@ type PackageSummary struct {
 	// construction failed. Populated when SSADegraded is true.
 	SSADegradedPackages []string `json:"ssa_degraded_packages,omitempty"`
 
+	// SSADegradedDetails is the cause-bearing, index-aligned companion
+	// of SSADegradedPackages: both lists carry the same package at
+	// position i, and the detail entry at i adds that package's
+	// degradation cause (see SSADegradedPackage). Populated together
+	// with SSADegradedPackages and present only when at least one
+	// package degraded; omitted otherwise. Consumers that read only
+	// SSADegradedPackages keep working.
+	SSADegradedDetails []SSADegradedPackage `json:"ssa_degraded_details,omitempty"`
+
+	// SSAAllDegraded is true when SSA construction failed for every
+	// analyzed package in the run, signalling a tooling limitation
+	// rather than a coverage gap. Present only when true; a clean run
+	// or a partially degraded run omits the field entirely.
+	SSAAllDegraded bool `json:"ssa_all_degraded,omitempty"`
+
 	// SkippedTests is the number of test functions that were
 	// skipped because no target function could be resolved.
 	// This typically happens with BDD frameworks (e.g., Ginkgo)
