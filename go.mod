@@ -1,6 +1,6 @@
 module github.com/unbound-force/gaze/v2
 
-go 1.25.0
+go 1.27.5
 
 require (
 	github.com/charmbracelet/bubbles v1.0.0
