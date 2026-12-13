@@ -600,7 +600,13 @@ func TestQualitySchema_ValidatesNoContractExpected(t *testing.T) {
 }
 
 // TestQualitySchema_ValidatesDegradedOutput validates that quality
-// JSON output with ssa_degraded: true conforms to the QualitySchema.
+// JSON output marking SSA degradation conforms to the QualitySchema,
+// across the four scenarios of the degraded-json contract
+// (specs/041-ssa-go127-degradation/contracts/degraded-json.md): a
+// payload with ssa_degraded_details passes, a payload with
+// ssa_all_degraded true passes, a payload with only the old
+// ssa_degraded_packages still passes, and a healthy payload with
+// neither new field still passes.
 func TestQualitySchema_ValidatesDegradedOutput(t *testing.T) {
 	sch, err := jsonschema.UnmarshalJSON(strings.NewReader(QualitySchema))
 	if err != nil {
@@ -615,59 +621,203 @@ func TestQualitySchema_ValidatesDegradedOutput(t *testing.T) {
 		t.Fatalf("failed to compile QualitySchema: %v", err)
 	}
 
-	// Construct a degraded quality report JSON — SSA failed, so
-	// target, coverage, and mapping are zero-valued.
-	sample := map[string]interface{}{
-		"quality_reports": []map[string]interface{}{
-			{
-				"test_function": "TestFoo",
-				"test_location": "foo_test.go:10",
-				"target_function": map[string]interface{}{
-					"package":   "",
-					"function":  "",
-					"signature": "",
-					"location":  "",
-				},
-				"contract_coverage": map[string]interface{}{
-					"percentage":        0.0,
-					"covered_count":     0,
-					"total_contractual": 0,
-				},
-				"over_specification": map[string]interface{}{
-					"count": 0,
-					"ratio": 0.0,
-				},
-				"assertion_detection_confidence": 80,
-				"metadata": map[string]interface{}{
-					"gaze_version":     "0.1.0",
-					"language":         "go",
-					"language_version": "go1.25",
-					"duration_ms":      5,
-				},
-			},
-		},
-		"quality_summary": map[string]interface{}{
+	// buildSample returns a degraded quality payload — SSA failed, so
+	// target, coverage, and mapping are zero-valued — whose
+	// quality_summary carries exactly the given SSA fields.
+	buildSample := func(ssaFields map[string]interface{}) map[string]interface{} {
+		summary := map[string]interface{}{
 			"total_tests":                    1,
 			"average_contract_coverage":      0.0,
 			"total_over_specifications":      0,
 			"assertion_detection_confidence": 80,
-			"ssa_degraded":                   true,
-			"ssa_degraded_packages":          []string{"github.com/example/pkg/chrome"},
-		},
+		}
+		for k, v := range ssaFields {
+			summary[k] = v
+		}
+		return map[string]interface{}{
+			"quality_reports": []map[string]interface{}{
+				{
+					"test_function": "TestFoo",
+					"test_location": "foo_test.go:10",
+					"target_function": map[string]interface{}{
+						"package":   "",
+						"function":  "",
+						"signature": "",
+						"location":  "",
+					},
+					"contract_coverage": map[string]interface{}{
+						"percentage":        0.0,
+						"covered_count":     0,
+						"total_contractual": 0,
+					},
+					"over_specification": map[string]interface{}{
+						"count": 0,
+						"ratio": 0.0,
+					},
+					"assertion_detection_confidence": 80,
+					"metadata": map[string]interface{}{
+						"gaze_version":     "0.1.0",
+						"language":         "go",
+						"language_version": "go1.25",
+						"duration_ms":      5,
+					},
+				},
+			},
+			"quality_summary": summary,
+		}
 	}
 
-	sampleJSON, err := json.Marshal(sample)
-	if err != nil {
-		t.Fatalf("failed to marshal sample: %v", err)
-	}
+	t.Run("ssa_degraded_details present validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(map[string]interface{}{
+			"ssa_degraded":          true,
+			"ssa_degraded_packages": []string{"github.com/example/pkg/chrome", "github.com/example/pkg/baz"},
+			"ssa_degraded_details": []map[string]interface{}{
+				{
+					"package": "github.com/example/pkg/chrome",
+					"cause":   "cannot parse file chrome.go: unexpected token",
+				},
+				{
+					"package": "github.com/example/pkg/baz",
+					"cause":   "SSA build failed: type error in baz.go:12",
+				},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the variant must actually carry the new
+		// field, or the validation below would vacuously pass.
+		if !strings.Contains(string(sampleJSON), `"ssa_degraded_details"`) {
+			t.Fatalf("fixture wiring: sample JSON does not contain ssa_degraded_details")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("quality JSON with ssa_degraded_details does not conform to QualitySchema:\n%v", err)
+		}
+	})
 
-	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
-	if err != nil {
-		t.Fatalf("failed to parse sample JSON: %v", err)
-	}
-	if err := compiled.Validate(inst); err != nil {
-		t.Errorf("degraded quality JSON does not conform to QualitySchema:\n%v", err)
-	}
+	t.Run("ssa_all_degraded true validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(map[string]interface{}{
+			"ssa_degraded":     true,
+			"ssa_all_degraded": true,
+			// New code populates both new fields together with the
+			// canonical package list (contracts/degraded-json.md).
+			"ssa_degraded_packages": []string{"github.com/example/pkg/chrome"},
+			"ssa_degraded_details": []map[string]interface{}{
+				{
+					"package": "github.com/example/pkg/chrome",
+					"cause":   "SSA build failed: type error in chrome.go:12",
+				},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the variant must actually carry the new
+		// field, or the validation below would vacuously pass.
+		if !strings.Contains(string(sampleJSON), `"ssa_all_degraded"`) {
+			t.Fatalf("fixture wiring: sample JSON does not contain ssa_all_degraded")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("quality JSON with ssa_all_degraded does not conform to QualitySchema:\n%v", err)
+		}
+	})
+
+	t.Run("legacy ssa_degraded_packages only validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(map[string]interface{}{
+			"ssa_degraded":          true,
+			"ssa_degraded_packages": []string{"github.com/example/pkg/chrome"},
+		}))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the legacy variant must carry the old field
+		// and neither new one, or the premise of this subtest is void.
+		if !strings.Contains(string(sampleJSON), `"ssa_degraded_packages"`) {
+			t.Fatalf("fixture wiring: legacy sample JSON must contain ssa_degraded_packages")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_degraded_details"`) {
+			t.Fatalf("fixture wiring: legacy sample JSON must not contain ssa_degraded_details")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_all_degraded"`) {
+			t.Fatalf("fixture wiring: legacy sample JSON must not contain ssa_all_degraded")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("legacy degraded quality JSON does not conform to QualitySchema:\n%v", err)
+		}
+	})
+
+	t.Run("healthy payload without new fields validates", func(t *testing.T) {
+		// A healthy run carries neither new field (both are omitempty;
+		// ssa_all_degraded absent means false), so the payload shape
+		// stays identical to the pre-041 output.
+		sampleJSON, err := json.Marshal(map[string]interface{}{
+			"quality_reports": []map[string]interface{}{
+				{
+					"test_function": "TestBar",
+					"test_location": "bar_test.go:5",
+					"target_function": map[string]interface{}{
+						"package":   "pkg",
+						"function":  "Bar",
+						"signature": "func Bar() int",
+						"location":  "bar.go:10",
+					},
+					"contract_coverage": map[string]interface{}{
+						"percentage":        100.0,
+						"covered_count":     2,
+						"total_contractual": 2,
+					},
+					"over_specification": map[string]interface{}{
+						"count": 0,
+						"ratio": 0.0,
+					},
+					"assertion_detection_confidence": 100,
+					"metadata": map[string]interface{}{
+						"gaze_version":     "0.1.0",
+						"language":         "go",
+						"language_version": "go1.24",
+						"duration_ms":      50,
+					},
+				},
+			},
+			"quality_summary": map[string]interface{}{
+				"total_tests":                    1,
+				"average_contract_coverage":      100.0,
+				"total_over_specifications":      0,
+				"assertion_detection_confidence": 100,
+				"ssa_degraded":                   false,
+			},
+		})
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the healthy variant must carry neither new
+		// field, or the premise of this subtest is void.
+		if strings.Contains(string(sampleJSON), `"ssa_degraded_details"`) {
+			t.Fatalf("fixture wiring: healthy sample JSON must not contain ssa_degraded_details")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_all_degraded"`) {
+			t.Fatalf("fixture wiring: healthy sample JSON must not contain ssa_all_degraded")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("healthy quality JSON (without new degraded fields) does not conform to QualitySchema:\n%v", err)
+		}
+	})
 }
 
 // TestQualitySchema_ValidatesWithoutSSADegradedField verifies that
@@ -1364,4 +1514,176 @@ func TestCrapSchema_ValidatesCognitiveFields(t *testing.T) {
 	if err := compiled.Validate(inst); err != nil {
 		t.Errorf("sample cognitive crap JSON does not conform to CrapSchema:\n%v", err)
 	}
+}
+
+// TestCrapSchema_ValidatesDegradedDetailFields validates that CRAP
+// JSON output whose summary marks SSA degradation conforms to the
+// CrapSchema, across the four scenarios of the degraded-json contract
+// (specs/041-ssa-go127-degradation/contracts/degraded-json.md): a
+// payload with ssa_degraded_details passes, a payload with
+// ssa_all_degraded true passes, a payload with only the old
+// ssa_degraded_packages still passes, and a healthy payload with
+// neither new field still passes.
+func TestCrapSchema_ValidatesDegradedDetailFields(t *testing.T) {
+	sch, err := jsonschema.UnmarshalJSON(strings.NewReader(CrapSchema))
+	if err != nil {
+		t.Fatalf("failed to parse CrapSchema JSON: %v", err)
+	}
+	compiler := jsonschema.NewCompiler()
+	if err := compiler.AddResource("crap-schema.json", sch); err != nil {
+		t.Fatalf("failed to add crap schema resource: %v", err)
+	}
+	compiled, err := compiler.Compile("crap-schema.json")
+	if err != nil {
+		t.Fatalf("failed to compile CrapSchema: %v", err)
+	}
+
+	// buildSample returns a CRAP payload whose summary carries exactly
+	// the given SSA fields alongside the shared summary metrics.
+	buildSample := func(ssaFields map[string]interface{}) map[string]interface{} {
+		summary := map[string]interface{}{
+			"total_functions":   1,
+			"avg_complexity":    5.0,
+			"avg_line_coverage": 80.0,
+			"avg_crap":          5.0,
+			"crapload":          0,
+			"crap_threshold":    15.0,
+			"worst_crap":        []map[string]interface{}{},
+		}
+		for k, v := range ssaFields {
+			summary[k] = v
+		}
+		return map[string]interface{}{
+			"scores": []map[string]interface{}{
+				{
+					"package":       "pkg",
+					"function":      "Foo",
+					"file":          "pkg/foo.go",
+					"line":          10,
+					"end_line":      25,
+					"complexity":    5,
+					"line_coverage": 80.0,
+					"crap":          5.0,
+				},
+			},
+			"summary": summary,
+		}
+	}
+
+	t.Run("ssa_degraded_details present validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(map[string]interface{}{
+			"ssa_degraded_packages": []string{"github.com/example/pkg/chrome", "github.com/example/pkg/baz"},
+			"ssa_degraded_details": []map[string]interface{}{
+				{
+					"package": "github.com/example/pkg/chrome",
+					"cause":   "cannot parse file chrome.go: unexpected token",
+				},
+				{
+					"package": "github.com/example/pkg/baz",
+					"cause":   "SSA build failed: type error in baz.go:12",
+				},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the variant must actually carry the new
+		// field, or the validation below would vacuously pass.
+		if !strings.Contains(string(sampleJSON), `"ssa_degraded_details"`) {
+			t.Fatalf("fixture wiring: sample JSON does not contain ssa_degraded_details")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("crap JSON with ssa_degraded_details does not conform to CrapSchema:\n%v", err)
+		}
+	})
+
+	t.Run("ssa_all_degraded true validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(map[string]interface{}{
+			"ssa_all_degraded": true,
+			// New code populates both new fields together with the
+			// canonical package list (contracts/degraded-json.md).
+			"ssa_degraded_packages": []string{"github.com/example/pkg/chrome"},
+			"ssa_degraded_details": []map[string]interface{}{
+				{
+					"package": "github.com/example/pkg/chrome",
+					"cause":   "SSA build failed: type error in chrome.go:12",
+				},
+			},
+		}))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the variant must actually carry the new
+		// field, or the validation below would vacuously pass.
+		if !strings.Contains(string(sampleJSON), `"ssa_all_degraded"`) {
+			t.Fatalf("fixture wiring: sample JSON does not contain ssa_all_degraded")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("crap JSON with ssa_all_degraded does not conform to CrapSchema:\n%v", err)
+		}
+	})
+
+	t.Run("legacy ssa_degraded_packages only validates", func(t *testing.T) {
+		sampleJSON, err := json.Marshal(buildSample(map[string]interface{}{
+			"ssa_degraded_packages": []string{"github.com/example/pkg/chrome"},
+		}))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the legacy variant must carry the old field
+		// and neither new one, or the premise of this subtest is void.
+		if !strings.Contains(string(sampleJSON), `"ssa_degraded_packages"`) {
+			t.Fatalf("fixture wiring: legacy sample JSON must contain ssa_degraded_packages")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_degraded_details"`) {
+			t.Fatalf("fixture wiring: legacy sample JSON must not contain ssa_degraded_details")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_all_degraded"`) {
+			t.Fatalf("fixture wiring: legacy sample JSON must not contain ssa_all_degraded")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("legacy crap JSON with only ssa_degraded_packages does not conform to CrapSchema:\n%v", err)
+		}
+	})
+
+	t.Run("healthy payload without new fields validates", func(t *testing.T) {
+		// A healthy run carries none of the SSA degraded fields (all
+		// are omitempty), so the summary shape stays identical to the
+		// pre-041 output.
+		sampleJSON, err := json.Marshal(buildSample(nil))
+		if err != nil {
+			t.Fatalf("failed to marshal sample: %v", err)
+		}
+		// Fixture wiring: the healthy variant must carry neither new
+		// field nor the degraded package list, or the premise of this
+		// subtest is void.
+		if strings.Contains(string(sampleJSON), `"ssa_degraded_packages"`) {
+			t.Fatalf("fixture wiring: healthy sample JSON must not contain ssa_degraded_packages")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_degraded_details"`) {
+			t.Fatalf("fixture wiring: healthy sample JSON must not contain ssa_degraded_details")
+		}
+		if strings.Contains(string(sampleJSON), `"ssa_all_degraded"`) {
+			t.Fatalf("fixture wiring: healthy sample JSON must not contain ssa_all_degraded")
+		}
+		inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sampleJSON))
+		if err != nil {
+			t.Fatalf("failed to parse sample JSON: %v", err)
+		}
+		if err := compiled.Validate(inst); err != nil {
+			t.Errorf("healthy crap JSON (without new degraded fields) does not conform to CrapSchema:\n%v", err)
+		}
+	})
 }
