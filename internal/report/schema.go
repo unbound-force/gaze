@@ -454,6 +454,15 @@ const QualitySchema = `{
           "items": { "type": "string" },
           "description": "Package paths where SSA construction failed"
         },
+        "ssa_degraded_details": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SSADegradedPackage" },
+          "description": "Per-package SSA degradation details. Present only when at least one package degraded; index-aligned with ssa_degraded_packages (same package at i)."
+        },
+        "ssa_all_degraded": {
+          "type": "boolean",
+          "description": "True when SSA construction failed for every analyzed package. Present only when true (omitempty; absent means false)."
+        },
         "skipped_tests": {
           "type": "integer",
           "description": "Number of test functions skipped because no target function could be resolved"
@@ -471,6 +480,20 @@ const QualitySchema = `{
             "incidental": { "type": "integer" },
             "ambiguous": { "type": "integer" }
           }
+        }
+      }
+    },
+    "SSADegradedPackage": {
+      "type": "object",
+      "required": ["package", "cause"],
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "Full import path of the degraded package"
+        },
+        "cause": {
+          "type": "string",
+          "description": "Reason the package's SSA construction failed"
         }
       }
     },
@@ -624,6 +647,29 @@ const CrapSchema = `{
         "ssa_degraded_packages": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "ssa_degraded_details": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SSADegradedPackage" },
+          "description": "Per-package SSA degradation details. Present only when at least one package degraded; index-aligned with ssa_degraded_packages (same package at i)."
+        },
+        "ssa_all_degraded": {
+          "type": "boolean",
+          "description": "True when SSA construction failed for every analyzed package. Present only when true (omitempty; absent means false)."
+        }
+      }
+    },
+    "SSADegradedPackage": {
+      "type": "object",
+      "required": ["package", "cause"],
+      "properties": {
+        "package": {
+          "type": "string",
+          "description": "Full import path of the degraded package"
+        },
+        "cause": {
+          "type": "string",
+          "description": "Reason the package's SSA construction failed"
         }
       }
     },
