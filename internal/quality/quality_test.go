@@ -3,6 +3,7 @@ package quality_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/types"
@@ -2905,6 +2906,21 @@ func TestAssess_SSADegraded(t *testing.T) {
 		t.Errorf("expected SSADegradedPackages[0]=%q, got %q", pkg.PkgPath, summary.SSADegradedPackages[0])
 	}
 
+	// SSADegradedDetails carries the index-aligned single entry with the
+	// sanitized cause (T017, FR-005/FR-006). With no ModuleDir set and a
+	// plain message, the cause is the raw error's first line verbatim.
+	if len(summary.SSADegradedDetails) != 1 {
+		t.Fatalf("expected 1 SSADegradedDetails entry, got %d", len(summary.SSADegradedDetails))
+	}
+	if summary.SSADegradedDetails[0].Package != summary.SSADegradedPackages[0] {
+		t.Errorf("expected SSADegradedDetails[0].Package=%q (index-aligned with SSADegradedPackages), got %q",
+			summary.SSADegradedPackages[0], summary.SSADegradedDetails[0].Package)
+	}
+	if summary.SSADegradedDetails[0].Cause != "simulated SSA build failure" {
+		t.Errorf("expected SSADegradedDetails[0].Cause=%q, got %q",
+			"simulated SSA build failure", summary.SSADegradedDetails[0].Cause)
+	}
+
 	// Warning should have been written to stderr.
 	stderrStr := stderr.String()
 	if !strings.Contains(stderrStr, "SSA construction failed") {
@@ -2913,6 +2929,11 @@ func TestAssess_SSADegraded(t *testing.T) {
 	// Spec requires the warning identifies the package.
 	if !strings.Contains(stderrStr, pkg.PkgPath) {
 		t.Errorf("expected warning to contain package path %q, got: %q", pkg.PkgPath, stderrStr)
+	}
+	// The warning carries the same sanitized cause as the stored detail —
+	// one rendering, two surfaces (FR-006).
+	if want := "quality results are partial: simulated SSA build failure"; !strings.Contains(stderrStr, want) {
+		t.Errorf("expected warning to carry sanitized cause %q, got: %q", want, stderrStr)
 	}
 }
 
@@ -2948,6 +2969,144 @@ func TestAssess_SSADegraded_NilStderr(t *testing.T) {
 	if len(reports) == 0 {
 		t.Error("expected non-empty reports")
 	}
+	// The cause detail is populated even without a stderr sink.
+	if len(summary.SSADegradedDetails) != 1 || summary.SSADegradedDetails[0].Cause == "" {
+		t.Errorf("expected 1 SSADegradedDetails entry with non-empty cause in degraded mode, got %+v",
+			summary.SSADegradedDetails)
+	}
+}
+
+// TestAssess_SSADegradedStoresCauseDetails verifies that Assess stores the
+// sanitized SSA-degradation cause in PackageSummary.SSADegradedDetails
+// (T017, FR-005): the raw multi-line error is reduced to its first line,
+// module paths render "."-relative, the stack trace never reaches the stored
+// cause, and the stderr warning carries the same rendering (FR-006).
+func TestAssess_SSADegradedStoresCauseDetails(t *testing.T) {
+	pkg := loadPkg(t, "welltested")
+
+	nonTestPkg, err := loadNonTestPackage("welltested")
+	if err != nil {
+		t.Fatalf("loading non-test package: %v", err)
+	}
+	opts := analysis.Options{Version: "test"}
+	results, err := analysis.Analyze(nonTestPkg, opts)
+	if err != nil {
+		t.Fatalf("analysis failed: %v", err)
+	}
+
+	rawErr := "panic: SSA build failed in /srv/mod/internal/foo/bar.go:12:5: unexpected token\n" +
+		"\n" +
+		"goroutine 1 [running]:\n" +
+		"github.com/unbound-force/gaze/v2/internal/quality.BuildTestSSA(...)\n" +
+		"\t/srv/mod/internal/quality/pairing.go:212 +0x18\n"
+
+	var stderr bytes.Buffer
+	qualOpts := quality.Options{
+		Stderr:    &stderr,
+		ModuleDir: "/srv/mod",
+		BuildSSAFunc: func(_ *packages.Package) (*ssa.Program, *ssa.Package, error) {
+			return nil, nil, errors.New(rawErr)
+		},
+	}
+
+	_, summary, err := quality.Assess(results, pkg, qualOpts)
+	if err != nil {
+		t.Fatalf("Assess returned error on SSA failure: %v", err)
+	}
+	if summary == nil || !summary.SSADegraded {
+		t.Fatal("expected non-nil summary with SSADegraded=true")
+	}
+
+	// Exactly one index-aligned entry: details[0] pairs the degraded test
+	// package with the sanitized cause.
+	if len(summary.SSADegradedDetails) != 1 {
+		t.Fatalf("expected 1 SSADegradedDetails entry, got %d", len(summary.SSADegradedDetails))
+	}
+	detail := summary.SSADegradedDetails[0]
+	if detail.Package != pkg.PkgPath {
+		t.Errorf("expected details[0].Package=%q, got %q", pkg.PkgPath, detail.Package)
+	}
+	if len(summary.SSADegradedPackages) != 1 || detail.Package != summary.SSADegradedPackages[0] {
+		t.Errorf("expected details[0].Package to be index-aligned with SSADegradedPackages, got details=%+v packages=%v",
+			detail, summary.SSADegradedPackages)
+	}
+
+	// The multi-line panic keeps only its first line; the module path is
+	// "."-relative; the stack trace is gone.
+	wantCause := "panic: SSA build failed in ./internal/foo/bar.go:12:5: unexpected token"
+	if detail.Cause != wantCause {
+		t.Errorf("expected details[0].Cause=%q, got %q", wantCause, detail.Cause)
+	}
+
+	// The warning carries the same sanitized cause (FR-006).
+	stderrStr := stderr.String()
+	if want := "quality results are partial: " + wantCause; !strings.Contains(stderrStr, want) {
+		t.Errorf("expected warning to carry sanitized cause %q, got: %q", want, stderrStr)
+	}
+	if strings.Contains(stderrStr, "goroutine") {
+		t.Errorf("expected no stack-trace residue in warning, got: %q", stderrStr)
+	}
+}
+
+// TestAssess_SSADegradedSanitizesControlCharsAndANSI verifies that ANSI
+// escape sequences, control characters, and non-module absolute paths are
+// stripped from both the stored cause and the stderr warning (T017,
+// cause-format FR-006 sanitization constraints).
+func TestAssess_SSADegradedSanitizesControlCharsAndANSI(t *testing.T) {
+	pkg := loadPkg(t, "welltested")
+
+	nonTestPkg, err := loadNonTestPackage("welltested")
+	if err != nil {
+		t.Fatalf("loading non-test package: %v", err)
+	}
+	opts := analysis.Options{Version: "test"}
+	results, err := analysis.Analyze(nonTestPkg, opts)
+	if err != nil {
+		t.Fatalf("analysis failed: %v", err)
+	}
+
+	rawErr := "\x1b[31mfatal: SSA build failed at /home/runner/cache/x.go: boom\x00\rCONTINUATION\nsecond line must vanish"
+
+	var stderr bytes.Buffer
+	qualOpts := quality.Options{
+		Stderr:    &stderr,
+		ModuleDir: "/srv/mod",
+		BuildSSAFunc: func(_ *packages.Package) (*ssa.Program, *ssa.Package, error) {
+			return nil, nil, errors.New(rawErr)
+		},
+	}
+
+	_, summary, err := quality.Assess(results, pkg, qualOpts)
+	if err != nil {
+		t.Fatalf("Assess returned error on SSA failure: %v", err)
+	}
+	if summary == nil || !summary.SSADegraded {
+		t.Fatal("expected non-nil summary with SSADegraded=true")
+	}
+	if len(summary.SSADegradedDetails) != 1 {
+		t.Fatalf("expected 1 SSADegradedDetails entry, got %d", len(summary.SSADegradedDetails))
+	}
+
+	// ANSI sequences, NUL, and CR vanish; the non-module path is scrubbed;
+	// only the first line survives.
+	wantCause := "fatal: SSA build failed at <path>: boomCONTINUATION"
+	if summary.SSADegradedDetails[0].Cause != wantCause {
+		t.Errorf("expected details[0].Cause=%q, got %q", wantCause, summary.SSADegradedDetails[0].Cause)
+	}
+
+	stderrStr := stderr.String()
+	if !strings.Contains(stderrStr, wantCause) {
+		t.Errorf("expected warning to carry sanitized cause %q, got: %q", wantCause, stderrStr)
+	}
+	if strings.Contains(stderrStr, "\x1b[") {
+		t.Errorf("expected no ANSI escape residue in warning, got: %q", stderrStr)
+	}
+	if strings.Contains(stderrStr, "/home/runner") {
+		t.Errorf("expected no runner path residue in warning, got: %q", stderrStr)
+	}
+	if strings.Contains(stderrStr, "second line") {
+		t.Errorf("expected no second-line residue in warning, got: %q", stderrStr)
+	}
 }
 
 // TestAssess_SSASuccess_NotDegraded verifies that SSADegraded is
@@ -2957,6 +3116,12 @@ func TestAssess_SSASuccess_NotDegraded(t *testing.T) {
 
 	if summary.SSADegraded {
 		t.Error("expected summary.SSADegraded to be false on successful SSA build")
+	}
+	if summary.SSADegradedPackages != nil {
+		t.Error("expected nil SSADegradedPackages on successful SSA build")
+	}
+	if summary.SSADegradedDetails != nil {
+		t.Error("expected nil SSADegradedDetails on successful SSA build")
 	}
 	if len(reports) == 0 {
 		t.Fatal("expected non-empty reports with successful SSA")
