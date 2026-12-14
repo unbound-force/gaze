@@ -26,9 +26,10 @@ import (
 // TestAnalyze_SSADegradedDetailsViaPrebuiltHandoff pins the production
 // handoff end to end: PrebuildContractCoverage runs the detailer
 // provider's Build once, returns the replay provider plus the collected
-// details, and the construction-site wiring lands every collected cause
-// on the Summary — same cardinality, same order, index-aligned with
-// SSADegradedPackages, non-empty and verbatim.
+// details and all-degraded flag (T025), and the construction-site wiring
+// lands every collected cause on the Summary — same cardinality, same
+// order, index-aligned with SSADegradedPackages, non-empty and verbatim —
+// and the flag on Summary.SSAAllDegraded.
 func TestAnalyze_SSADegradedDetailsViaPrebuiltHandoff(t *testing.T) {
 	pkgs := []string{
 		"example.com/proj/internal/alpha",
@@ -45,18 +46,23 @@ func TestAnalyze_SSADegradedDetailsViaPrebuiltHandoff(t *testing.T) {
 	pre := &goprovider.PrebuiltContractCoverageProvider{
 		DegradedPkgs:       pkgs,
 		SSADegradedDetails: details,
+		SSAAllDegraded:     true,
 	}
-	replay, handoffDetails := goprovider.PrebuildContractCoverage(pre, []string{"./..."}, ".")
+	replay, handoffDetails, handoffAll := goprovider.PrebuildContractCoverage(pre, []string{"./..."}, ".")
 
 	opts, dir := degradedAnalysisFixture(t, nil)
 	opts.ContractCoverageProvider = replay
 	opts.SSADegradedDetails = handoffDetails
+	opts.SSAAllDegraded = handoffAll
 
 	rpt, err := crap.Analyze([]string{"./..."}, dir, opts)
 	if err != nil {
 		t.Fatalf("crap.Analyze: %v", err)
 	}
 
+	if !rpt.Summary.SSAAllDegraded {
+		t.Error("Summary.SSAAllDegraded = false, want true (carried through the prebuilt handoff)")
+	}
 	if len(rpt.Summary.SSADegradedPackages) != len(pkgs) {
 		t.Fatalf("SSADegradedPackages = %v, want %v",
 			rpt.Summary.SSADegradedPackages, pkgs)
@@ -80,19 +86,24 @@ func TestAnalyze_SSADegradedDetailsViaPrebuiltHandoff(t *testing.T) {
 
 // TestAnalyze_HealthyPrebuiltHandoffOmitsDegradedFields pins the
 // healthy counterpart (spec 041 FR-007 omitempty): a prebuilt handoff
-// with no degradation leaves both Summary degraded fields unset — no
-// synthesized "unknown" entries appear for a healthy run.
+// with no degradation leaves every Summary degraded field unset — no
+// synthesized "unknown" entries appear for a healthy run, and the
+// all-degraded flag stays false.
 func TestAnalyze_HealthyPrebuiltHandoffOmitsDegradedFields(t *testing.T) {
 	pre := &goprovider.PrebuiltContractCoverageProvider{}
-	replay, handoffDetails := goprovider.PrebuildContractCoverage(pre, []string{"./..."}, ".")
+	replay, handoffDetails, handoffAll := goprovider.PrebuildContractCoverage(pre, []string{"./..."}, ".")
 
 	if handoffDetails != nil {
 		t.Errorf("handoff details = %+v, want nil for a healthy build", handoffDetails)
 	}
+	if handoffAll {
+		t.Error("handoff all-degraded flag = true, want false for a healthy build")
+	}
 
 	opts, dir := degradedAnalysisFixture(t, nil)
 	opts.ContractCoverageProvider = replay
-	// opts.SSADegradedDetails stays nil — the healthy handoff shape.
+	// opts.SSADegradedDetails and opts.SSAAllDegraded stay unset — the
+	// healthy handoff shape.
 
 	rpt, err := crap.Analyze([]string{"./..."}, dir, opts)
 	if err != nil {
@@ -105,5 +116,29 @@ func TestAnalyze_HealthyPrebuiltHandoffOmitsDegradedFields(t *testing.T) {
 	if rpt.Summary.SSADegradedDetails != nil {
 		t.Errorf("Summary.SSADegradedDetails = %+v, want nil",
 			rpt.Summary.SSADegradedDetails)
+	}
+	if rpt.Summary.SSAAllDegraded {
+		t.Error("Summary.SSAAllDegraded = true, want false on a healthy run (omitempty keeps it unset)")
+	}
+}
+
+// TestAnalyze_MiswiredAllDegradedFlagWithoutDegradedPkgs pins the
+// buildSummary defense-in-depth gate (spec 041 T025): a miswired caller
+// that sets crap.Options.SSAAllDegraded without any degraded package
+// cannot fabricate Summary.SSAAllDegraded — the formula's non-empty
+// clause gates the propagation.
+func TestAnalyze_MiswiredAllDegradedFlagWithoutDegradedPkgs(t *testing.T) {
+	opts, dir := degradedAnalysisFixture(t, nil)
+	opts.SSAAllDegraded = true
+
+	rpt, err := crap.Analyze([]string{"./..."}, dir, opts)
+	if err != nil {
+		t.Fatalf("crap.Analyze: %v", err)
+	}
+	if len(rpt.Summary.SSADegradedPackages) != 0 {
+		t.Fatalf("SSADegradedPackages = %v, want empty (fixture reports none)", rpt.Summary.SSADegradedPackages)
+	}
+	if rpt.Summary.SSAAllDegraded {
+		t.Error("Summary.SSAAllDegraded = true, want false (no degraded packages: the gate must hold)")
 	}
 }

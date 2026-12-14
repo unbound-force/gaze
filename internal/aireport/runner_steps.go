@@ -111,8 +111,9 @@ type crapStepResult struct {
 // buildCRAPStepOptions assembles the crap.Options consumed by the CRAP step.
 // When a contract-coverage provider is supplied, it is prebuilt once via
 // goprovider.PrebuildContractCoverage so the SSA-degradation details its
-// Build stashed land on opts.SSADegradedDetails before crap.Analyze reads
-// them (spec 041, R4 Options path); Analyze then consumes the replay
+// Build stashed land on opts.SSADegradedDetails and its all-degraded
+// derivation lands on opts.SSAAllDegraded before crap.Analyze reads them
+// (spec 041, R4 Options path; T025); Analyze then consumes the replay
 // provider instead of re-running the quality pipeline.
 func buildCRAPStepOptions(
 	patterns []string,
@@ -129,7 +130,7 @@ func buildCRAPStepOptions(
 	opts.ComplexityProvider = goprovider.NewComplexityProvider()
 	opts.LineCoverageProvider = &goprovider.GoLineCoverageProvider{Stderr: stderr, Short: short}
 	if ccProvider != nil {
-		opts.ContractCoverageProvider, opts.SSADegradedDetails = goprovider.PrebuildContractCoverage(
+		opts.ContractCoverageProvider, opts.SSADegradedDetails, opts.SSAAllDegraded = goprovider.PrebuildContractCoverage(
 			ccProvider, patterns, moduleDir)
 	}
 	return opts

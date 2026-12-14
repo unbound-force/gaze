@@ -22,6 +22,7 @@ type fakeDetailerProvider struct {
 	ccFunc       func(pkg, function string) (crap.ContractCoverageInfo, bool)
 	degradedPkgs []string
 	details      []taxonomy.SSADegradedPackage
+	allDegraded  bool
 	err          error
 }
 
@@ -32,6 +33,10 @@ func (f *fakeDetailerProvider) Build(_ []string, _ string) (func(pkg, function s
 
 func (f *fakeDetailerProvider) DegradedDetails() []taxonomy.SSADegradedPackage {
 	return f.details
+}
+
+func (f *fakeDetailerProvider) AllDegraded() bool {
+	return f.allDegraded
 }
 
 // fakePlainProvider implements only crap.ContractCoverageProvider — the
@@ -55,9 +60,9 @@ var (
 
 // TestPrebuildContractCoverage_DegradedDetailsCarried pins the primary
 // handoff: a DegradedDetailer's Build runs exactly once during prebuild,
-// the stashed details are returned, and the replay provider serves
-// Analyze the original lookup function, degraded package list, and no
-// error — without touching the original provider again.
+// the stashed details and all-degraded flag are returned, and the replay
+// provider serves Analyze the original lookup function, degraded package
+// list, and no error — without touching the original provider again.
 func TestPrebuildContractCoverage_DegradedDetailsCarried(t *testing.T) {
 	details := []taxonomy.SSADegradedPackage{
 		{Package: "example.com/a", Cause: "ssa build failed: unsupported Go version"},
@@ -69,12 +74,16 @@ func TestPrebuildContractCoverage_DegradedDetailsCarried(t *testing.T) {
 		},
 		degradedPkgs: []string{"example.com/a", "example.com/b"},
 		details:      details,
+		allDegraded:  true,
 	}
 
-	replay, gotDetails := PrebuildContractCoverage(provider, []string{"./..."}, ".")
+	replay, gotDetails, gotAll := PrebuildContractCoverage(provider, []string{"./..."}, ".")
 
 	if provider.buildCalls != 1 {
 		t.Errorf("original provider Build calls = %d, want exactly 1 (prebuild)", provider.buildCalls)
+	}
+	if !gotAll {
+		t.Error("returned allDegraded = false, want true (the flag the provider stashed)")
 	}
 	if len(gotDetails) != len(details) {
 		t.Fatalf("details = %+v, want %+v", gotDetails, details)
@@ -93,6 +102,9 @@ func TestPrebuildContractCoverage_DegradedDetailsCarried(t *testing.T) {
 	}
 	if len(pre.DegradedPkgs) != 2 || pre.DegradedPkgs[0] != "example.com/a" || pre.DegradedPkgs[1] != "example.com/b" {
 		t.Errorf("replay DegradedPkgs = %v, want [example.com/a example.com/b]", pre.DegradedPkgs)
+	}
+	if !pre.SSAAllDegraded {
+		t.Error("replay SSAAllDegraded = false, want true (carried from the original build)")
 	}
 
 	// The replay serves the original results without re-running the pipeline.
@@ -115,13 +127,17 @@ func TestPrebuildContractCoverage_DegradedDetailsCarried(t *testing.T) {
 }
 
 // TestPrebuildContractCoverage_HealthyBuildNilDetails pins the healthy
-// half of the handoff: a build that stashes no details returns nil, and
-// the replay carries the nil through for Analyze's Options copy.
+// half of the handoff: a build that stashes no details returns nil with
+// a false all-degraded flag, and the replay carries both through for
+// Analyze's Options copy.
 func TestPrebuildContractCoverage_HealthyBuildNilDetails(t *testing.T) {
 	provider := &fakeDetailerProvider{}
-	replay, details := PrebuildContractCoverage(provider, []string{"./..."}, ".")
+	replay, details, allDegraded := PrebuildContractCoverage(provider, []string{"./..."}, ".")
 	if details != nil {
 		t.Errorf("details = %+v, want nil on healthy build", details)
+	}
+	if allDegraded {
+		t.Error("allDegraded = true, want false on healthy build")
 	}
 	if provider.buildCalls != 1 {
 		t.Errorf("Build calls = %d, want 1", provider.buildCalls)
@@ -133,6 +149,9 @@ func TestPrebuildContractCoverage_HealthyBuildNilDetails(t *testing.T) {
 	if pre.SSADegradedDetails != nil {
 		t.Errorf("replay SSADegradedDetails = %+v, want nil", pre.SSADegradedDetails)
 	}
+	if pre.SSAAllDegraded {
+		t.Error("replay SSAAllDegraded = true, want false on healthy build")
+	}
 }
 
 // TestPrebuildContractCoverage_NonDetailerPassthrough pins the
@@ -142,9 +161,12 @@ func TestPrebuildContractCoverage_HealthyBuildNilDetails(t *testing.T) {
 // exactly as before.
 func TestPrebuildContractCoverage_NonDetailerPassthrough(t *testing.T) {
 	provider := &fakePlainProvider{}
-	replay, details := PrebuildContractCoverage(provider, []string{"./..."}, ".")
+	replay, details, allDegraded := PrebuildContractCoverage(provider, []string{"./..."}, ".")
 	if details != nil {
 		t.Errorf("details = %+v, want nil for non-detailer passthrough", details)
+	}
+	if allDegraded {
+		t.Error("allDegraded = true, want false for non-detailer passthrough")
 	}
 	if same, ok := replay.(*fakePlainProvider); !ok || same != provider {
 		t.Errorf("replay provider = %T, want the original provider passed through unchanged", replay)
@@ -155,14 +177,17 @@ func TestPrebuildContractCoverage_NonDetailerPassthrough(t *testing.T) {
 }
 
 // TestPrebuildContractCoverage_NilProvider pins the nil handoff: a nil
-// provider passes through as nil with nil details.
+// provider passes through as nil with nil details and a false flag.
 func TestPrebuildContractCoverage_NilProvider(t *testing.T) {
-	replay, details := PrebuildContractCoverage(nil, []string{"./..."}, ".")
+	replay, details, allDegraded := PrebuildContractCoverage(nil, []string{"./..."}, ".")
 	if replay != nil {
 		t.Errorf("replay provider = %T, want nil", replay)
 	}
 	if details != nil {
 		t.Errorf("details = %+v, want nil", details)
+	}
+	if allDegraded {
+		t.Error("allDegraded = true, want false for nil provider")
 	}
 }
 
@@ -177,7 +202,7 @@ func TestPrebuildContractCoverage_BuildErrorPreserved(t *testing.T) {
 		details:      []taxonomy.SSADegradedPackage{{Package: "example.com/a", Cause: "boom"}},
 		err:          wantErr,
 	}
-	replay, details := PrebuildContractCoverage(provider, []string{"./..."}, ".")
+	replay, details, _ := PrebuildContractCoverage(provider, []string{"./..."}, ".")
 	if len(details) != 1 || details[0].Package != "example.com/a" {
 		t.Errorf("details = %+v, want one entry for example.com/a", details)
 	}
@@ -211,7 +236,7 @@ func TestPrebuildContractCoverage_CauseCarriedVerbatim(t *testing.T) {
 		degradedPkgs: []string{"example.com/a"},
 		details:      wantDetails,
 	}
-	_, gotDetails := PrebuildContractCoverage(provider, []string{"./..."}, ".")
+	_, gotDetails, _ := PrebuildContractCoverage(provider, []string{"./..."}, ".")
 	if len(gotDetails) != 1 || gotDetails[0].Cause != cause {
 		t.Errorf("details[0].Cause = %q (len %d), want the original verbatim (len %d)",
 			gotDetails, len(gotDetails), len(cause))
@@ -220,8 +245,8 @@ func TestPrebuildContractCoverage_CauseCarriedVerbatim(t *testing.T) {
 
 // TestPrebuiltContractCoverageProvider_BuildReplay pins the replay
 // contract directly: Build serves the pre-built lookup, degraded package
-// list, and error verbatim, and DegradedDetails serves the pre-built
-// details.
+// list, and error verbatim, DegradedDetails serves the pre-built
+// details, and AllDegraded serves the pre-built flag.
 func TestPrebuiltContractCoverageProvider_BuildReplay(t *testing.T) {
 	pre := &PrebuiltContractCoverageProvider{
 		CCFunc: func(pkg, function string) (crap.ContractCoverageInfo, bool) {
@@ -229,6 +254,7 @@ func TestPrebuiltContractCoverageProvider_BuildReplay(t *testing.T) {
 		},
 		DegradedPkgs:       []string{"example.com/a"},
 		SSADegradedDetails: []taxonomy.SSADegradedPackage{{Package: "example.com/a", Cause: "boom"}},
+		SSAAllDegraded:     true,
 	}
 	fn, degradedPkgs, err := pre.Build([]string{"ignored"}, "ignored")
 	if err != nil {
@@ -243,6 +269,9 @@ func TestPrebuiltContractCoverageProvider_BuildReplay(t *testing.T) {
 	if got := pre.DegradedDetails(); len(got) != 1 || got[0].Cause != "boom" {
 		t.Errorf("DegradedDetails() = %+v, want one entry with cause boom", got)
 	}
+	if !pre.AllDegraded() {
+		t.Error("AllDegraded() = false, want true (the pre-built flag)")
+	}
 }
 
 // TestPrebuildContractCoverage_IdempotentOnReplay pins nested consumer
@@ -254,9 +283,10 @@ func TestPrebuildContractCoverage_IdempotentOnReplay(t *testing.T) {
 	provider := &fakeDetailerProvider{
 		degradedPkgs: []string{"example.com/a"},
 		details:      wantDetails,
+		allDegraded:  true,
 	}
-	replay1, details1 := PrebuildContractCoverage(provider, []string{"./..."}, ".")
-	replay2, details2 := PrebuildContractCoverage(replay1, []string{"./..."}, ".")
+	replay1, details1, all1 := PrebuildContractCoverage(provider, []string{"./..."}, ".")
+	replay2, details2, all2 := PrebuildContractCoverage(replay1, []string{"./..."}, ".")
 	if provider.buildCalls != 1 {
 		t.Errorf("original provider Build calls = %d, want 1 across both prebuilds", provider.buildCalls)
 	}
@@ -268,6 +298,9 @@ func TestPrebuildContractCoverage_IdempotentOnReplay(t *testing.T) {
 	}
 	if len(details2) != 1 || details2[0] != wantDetails[0] {
 		t.Errorf("second prebuild details = %+v, want %+v", details2, wantDetails)
+	}
+	if !all1 || !all2 {
+		t.Errorf("all-degraded flags = (%t, %t), want (true, true) — the replay re-serves the flag", all1, all2)
 	}
 }
 
@@ -284,5 +317,19 @@ func TestGoContractCoverageProvider_DegradedDetails(t *testing.T) {
 	p.SSADegradedDetails = want
 	if got := p.DegradedDetails(); len(got) != 1 || got[0] != want[0] {
 		t.Errorf("DegradedDetails() = %+v, want %+v", got, want)
+	}
+}
+
+// TestGoContractCoverageProvider_AllDegraded pins the second
+// DegradedDetailer accessor on the production provider (spec 041, T025):
+// AllDegraded returns the flag Build stashed and false before any Build.
+func TestGoContractCoverageProvider_AllDegraded(t *testing.T) {
+	p := NewContractCoverageProvider(nil)
+	if p.AllDegraded() {
+		t.Error("AllDegraded() = true, want false before any Build")
+	}
+	p.SSAAllDegraded = true
+	if !p.AllDegraded() {
+		t.Error("AllDegraded() = false, want true after Build stashed the flag")
 	}
 }

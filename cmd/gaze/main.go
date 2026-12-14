@@ -703,9 +703,10 @@ func runCrap(p crapParams) error {
 // wireContractCoverage installs the contract-coverage provider on p.opts
 // for GazeCRAP scoring, then prebuilds it via
 // goprovider.PrebuildContractCoverage so the SSA-degradation details its
-// Build stashed reach p.opts.SSADegradedDetails before crap.Analyze reads
-// them (spec 041, R4 Options path). Analyze consumes the replay provider,
-// so the quality pipeline still runs exactly once.
+// Build stashed reach p.opts.SSADegradedDetails and its all-degraded
+// derivation reaches p.opts.SSAAllDegraded before crap.Analyze reads
+// them (spec 041, R4 Options path; T025). Analyze consumes the replay
+// provider, so the quality pipeline still runs exactly once.
 //
 // Prebuild runs on the production path (analyzeFunc nil, where
 // crap.Analyze will call Build) and for injected providers, but is
@@ -733,7 +734,7 @@ func (p *crapParams) wireContractCoverage() error {
 		}
 	}
 	if p.analyzeFunc == nil || p.contractProvider != nil {
-		p.opts.ContractCoverageProvider, p.opts.SSADegradedDetails = goprovider.PrebuildContractCoverage(
+		p.opts.ContractCoverageProvider, p.opts.SSADegradedDetails, p.opts.SSAAllDegraded = goprovider.PrebuildContractCoverage(
 			p.opts.ContractCoverageProvider, p.patterns, p.moduleDir)
 	}
 	return nil
