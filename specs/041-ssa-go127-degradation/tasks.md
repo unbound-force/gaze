@@ -123,7 +123,7 @@
 
 **Purpose**: Docs, schema, and CI parity
 
-- [ ] T035 [P] Update JSON schema docs and references — `docs/reference/json-schemas.md` with `ssa_degraded_details` and `ssa_all_degraded`, `internal/report/schema.go` already done in T007 but verify example payloads
+- [x] T035 [P] Update JSON schema docs and references — `docs/reference/json-schemas.md` with `ssa_degraded_details` and `ssa_all_degraded`, `internal/report/schema.go` already done in T007 but verify example payloads
 - [ ] T036 [P] Update install/CI docs if needed — `README.md` install steps (Go 1.27 toolchain note), `docs/guides/ci-integration.md` if matrix change affects consumers
 - [ ] T037 Update `AGENTS.md` Recent Changes entry for this feature (toolchain bump, cause-bearing diagnostics, all-degraded flag, matrix)
 - [ ] T038 File website issue in `unbound-force/website` for new JSON fields (`ssa_degraded_details`, `ssa_all_degraded`) and toolchain docs
