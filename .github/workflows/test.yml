@@ -48,6 +48,8 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
 
+      # Matrix intentionally collapsed to a single Go 1.26 leg; these matrix.go-version guards
+      # stay so a future re-expansion cannot run validation/coverage steps on the wrong leg.
       - name: Test release module validation
         if: matrix.go-version == '1.26'
         run: .github/scripts/test-validate-module-major.sh

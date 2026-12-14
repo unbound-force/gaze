@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -92,7 +93,6 @@ func TestReleaseWorkflow_CallsShip(t *testing.T) {
 
 	wantWith := map[string]string{
 		"tag":                   "${{ inputs.tag }}",
-		"ci_checks":             `["Unit + Integration Tests (Go 1.26)", "MegaLinter"]`,
 		"allow_prerelease":      "true",
 		"skip_semver_check":     "${{ inputs.skip_semver_check }}",
 		"skip_ci_checks":        "${{ inputs.skip_ci_checks }}",
@@ -102,7 +102,38 @@ func TestReleaseWorkflow_CallsShip(t *testing.T) {
 		"go_install_check":      `"$BIN" --version`,
 		"tap_install_check":     `"$HOMEBREW_PREFIX/bin/gaze" --version`,
 	}
-	assertExactMap(t, "with", release.With, wantWith)
+	// with.ci_checks is not covered by the static map above — it is derived
+	// from the live workflow files via expectedCICheckNames (two-sided linkage:
+	// a rename or matrix bump in test.yml/mega-linter.yml that skips release.yml
+	// must fail the tests).
+	ciChecksRaw, ok := release.With["ci_checks"]
+	if !ok {
+		t.Fatalf("release job with.ci_checks is missing")
+	}
+	var gotChecks []string
+	if err := json.Unmarshal([]byte(ciChecksRaw), &gotChecks); err != nil {
+		t.Fatalf("release job with.ci_checks is not valid JSON array %q: %v", ciChecksRaw, err)
+	}
+	wantChecks := expectedCICheckNames(t)
+	if len(gotChecks) != len(wantChecks) {
+		t.Errorf("release job with.ci_checks has %d entries %v, want %d %v (derived from test.yml/mega-linter.yml)", len(gotChecks), gotChecks, len(wantChecks), wantChecks)
+	} else {
+		for i := range gotChecks {
+			if gotChecks[i] != wantChecks[i] {
+				t.Errorf("release job with.ci_checks[%d] = %q, want %q (full want %v, got %v — keep release.yml ci_checks in sync with workflow job names)", i, gotChecks[i], wantChecks[i], wantChecks, gotChecks)
+			}
+		}
+	}
+	// assertExactMap must not see ci_checks, otherwise the static map would
+	// re-pin it one-sidedly; filter it out for the exact-map check.
+	filteredWith := make(map[string]string, len(release.With))
+	for k, v := range release.With {
+		if k == "ci_checks" {
+			continue
+		}
+		filteredWith[k] = v
+	}
+	assertExactMap(t, "with", filteredWith, wantWith)
 
 	// Secrets are mapped by name: `secrets: inherit` doesn't cross into
 	// another owner's workflow, so they would arrive empty and the release

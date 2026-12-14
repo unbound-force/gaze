@@ -34,6 +34,15 @@ type ciJob struct {
 	Permissions map[string]string `yaml:"permissions"`
 	Outputs     map[string]string `yaml:"outputs"`
 	Steps       []ciStep          `yaml:"steps"`
+	Strategy    ciStrategy        `yaml:"strategy"`
+}
+
+type ciStrategy struct {
+	Matrix ciMatrix `yaml:"matrix"`
+}
+
+type ciMatrix struct {
+	GoVersion []string `yaml:"go-version"`
 }
 
 // ciStep decodes only the step fields the wiring contract pins.
@@ -82,6 +91,42 @@ func loadCIWorkflow(t *testing.T, filename string) ciWorkflow {
 		t.Fatalf("parse %s: %v", filename, err)
 	}
 	return wf
+}
+
+// expectedCICheckNames derives the check names that release.yml's ci_checks must
+// list, directly from the live workflow job names (two-sided linkage). A rename of
+// the test matrix job or the MegaLinter job, or a Go-version bump that updates
+// test.yml but forgets release.yml now fails this helper's consumer in
+// release_workflow_test.go.
+func expectedCICheckNames(t *testing.T) []string {
+	t.Helper()
+	testWF := loadCIWorkflow(t, "test.yml")
+	job, ok := testWF.Jobs["unit-and-integration"]
+	if !ok {
+		t.Fatalf("test.yml must contain the unit-and-integration job")
+	}
+	if job.Name == "" {
+		t.Fatalf("test.yml unit-and-integration job must have a name template")
+	}
+	versions := job.Strategy.Matrix.GoVersion
+	if len(versions) == 0 {
+		t.Fatalf("test.yml unit-and-integration strategy.matrix.go-version must list at least one version, got %v", versions)
+	}
+	const placeholder = "${{ matrix.go-version }}"
+	var names []string
+	for _, v := range versions {
+		names = append(names, strings.ReplaceAll(job.Name, placeholder, v))
+	}
+	megaWF := loadCIWorkflow(t, "mega-linter.yml")
+	megaJob, ok := megaWF.Jobs["megalinter"]
+	if !ok {
+		t.Fatalf("mega-linter.yml must contain the megalinter job")
+	}
+	if megaJob.Name == "" {
+		t.Fatalf("mega-linter.yml megalinter job must have a name")
+	}
+	names = append(names, megaJob.Name)
+	return names
 }
 
 // ciNeedsJob reports whether the job declares the given dependency.
