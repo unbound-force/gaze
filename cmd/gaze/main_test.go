@@ -5747,6 +5747,141 @@ func TestRunCrap_ExcludeFromConfig(t *testing.T) {
 	}
 }
 
+// fakeDegradedDetailer is a crap.ContractCoverageProvider test fake that
+// implements goprovider.DegradedDetailer, letting runCrap tests pin the
+// spec 041 T019 Options threading without running the real quality
+// pipeline.
+type fakeDegradedDetailer struct {
+	buildCalls   int
+	degradedPkgs []string
+	details      []taxonomy.SSADegradedPackage
+}
+
+func (f *fakeDegradedDetailer) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
+	f.buildCalls++
+	return nil, f.degradedPkgs, nil
+}
+
+func (f *fakeDegradedDetailer) DegradedDetails() []taxonomy.SSADegradedPackage {
+	return f.details
+}
+
+// Compile-time interface checks for the fake.
+var (
+	_ crap.ContractCoverageProvider = (*fakeDegradedDetailer)(nil)
+	_ goprovider.DegradedDetailer   = (*fakeDegradedDetailer)(nil)
+)
+
+// TestRunCrap_ThreadsSSADegradedDetailsIntoOptions pins the T019 consumer
+// wiring: an injected provider's stashed SSA-degradation details land on
+// opts.SSADegradedDetails before crap.Analyze is called, the original
+// provider's Build runs exactly once (prebuild), and Analyze receives the
+// replay provider.
+func TestRunCrap_ThreadsSSADegradedDetailsIntoOptions(t *testing.T) {
+	wantDetails := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/a", Cause: "ssa build failed: unsupported Go version"},
+		{Package: "example.com/b", Cause: "cannot import \"C\""},
+	}
+	provider := &fakeDegradedDetailer{
+		degradedPkgs: []string{"example.com/a", "example.com/b"},
+		details:      wantDetails,
+	}
+	var capturedOpts crap.Options
+	var stdout, stderr bytes.Buffer
+	err := runCrap(crapParams{
+		patterns:  []string{"./..."},
+		format:    "text",
+		opts:      crap.DefaultOptions(),
+		moduleDir: ".",
+		stdout:    &stdout,
+		stderr:    &stderr,
+		analyzeFunc: func(_ []string, _ string, o crap.Options) (*crap.Report, error) {
+			capturedOpts = o
+			return stubReport(), nil
+		},
+		contractProvider: provider,
+	})
+	if err != nil {
+		t.Fatalf("runCrap returned error: %v", err)
+	}
+	if len(capturedOpts.SSADegradedDetails) != len(wantDetails) {
+		t.Fatalf("opts.SSADegradedDetails = %+v, want %+v", capturedOpts.SSADegradedDetails, wantDetails)
+	}
+	for i, want := range wantDetails {
+		if capturedOpts.SSADegradedDetails[i] != want {
+			t.Errorf("opts.SSADegradedDetails[%d] = %+v, want %+v", i, capturedOpts.SSADegradedDetails[i], want)
+		}
+	}
+	if provider.buildCalls != 1 {
+		t.Errorf("provider Build calls = %d, want exactly 1 (prebuild; Analyze consumes the replay)", provider.buildCalls)
+	}
+	if _, ok := capturedOpts.ContractCoverageProvider.(*goprovider.PrebuiltContractCoverageProvider); !ok {
+		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.PrebuiltContractCoverageProvider (replay)", capturedOpts.ContractCoverageProvider)
+	}
+}
+
+// TestRunCrap_HealthyProviderNilDetails pins the healthy half of the T019
+// wiring: a provider whose Build stashes no details leaves
+// opts.SSADegradedDetails nil.
+func TestRunCrap_HealthyProviderNilDetails(t *testing.T) {
+	provider := &fakeDegradedDetailer{}
+	var capturedOpts crap.Options
+	var stdout, stderr bytes.Buffer
+	err := runCrap(crapParams{
+		patterns:  []string{"./..."},
+		format:    "text",
+		opts:      crap.DefaultOptions(),
+		moduleDir: ".",
+		stdout:    &stdout,
+		stderr:    &stderr,
+		analyzeFunc: func(_ []string, _ string, o crap.Options) (*crap.Report, error) {
+			capturedOpts = o
+			return stubReport(), nil
+		},
+		contractProvider: provider,
+	})
+	if err != nil {
+		t.Fatalf("runCrap returned error: %v", err)
+	}
+	if capturedOpts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil on healthy build", capturedOpts.SSADegradedDetails)
+	}
+	if provider.buildCalls != 1 {
+		t.Errorf("provider Build calls = %d, want 1", provider.buildCalls)
+	}
+}
+
+// TestRunCrap_StubAnalyzeSkipsProviderPrebuild pins the stub-analyzeFunc
+// gate: when a stub analyzeFunc is paired with the production provider
+// (no injection), prebuild is skipped so stub tests never pay for a real
+// quality-pipeline Build — the provider handed to Analyze is the
+// production GoContractCoverageProvider, not a replay.
+func TestRunCrap_StubAnalyzeSkipsProviderPrebuild(t *testing.T) {
+	var capturedOpts crap.Options
+	var stdout, stderr bytes.Buffer
+	err := runCrap(crapParams{
+		patterns:  []string{"./..."},
+		format:    "text",
+		opts:      crap.DefaultOptions(),
+		moduleDir: ".",
+		stdout:    &stdout,
+		stderr:    &stderr,
+		analyzeFunc: func(_ []string, _ string, o crap.Options) (*crap.Report, error) {
+			capturedOpts = o
+			return stubReport(), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("runCrap returned error: %v", err)
+	}
+	if capturedOpts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil (prebuild skipped on stub path)", capturedOpts.SSADegradedDetails)
+	}
+	if _, ok := capturedOpts.ContractCoverageProvider.(*goprovider.GoContractCoverageProvider); !ok {
+		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.GoContractCoverageProvider (not prebuilt)", capturedOpts.ContractCoverageProvider)
+	}
+}
+
 // TestWireExternalProviders_SetsExclude verifies that the external
 // analyzer path carries the session's exclude list into crap.Options.
 func TestWireExternalProviders_SetsExclude(t *testing.T) {

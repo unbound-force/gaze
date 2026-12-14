@@ -108,6 +108,33 @@ type crapStepResult struct {
 	SSAAllDegraded bool
 }
 
+// buildCRAPStepOptions assembles the crap.Options consumed by the CRAP step.
+// When a contract-coverage provider is supplied, it is prebuilt once via
+// goprovider.PrebuildContractCoverage so the SSA-degradation details its
+// Build stashed land on opts.SSADegradedDetails before crap.Analyze reads
+// them (spec 041, R4 Options path); Analyze then consumes the replay
+// provider instead of re-running the quality pipeline.
+func buildCRAPStepOptions(
+	patterns []string,
+	moduleDir string,
+	coverProfile string,
+	stderr io.Writer,
+	ccProvider crap.ContractCoverageProvider,
+	short bool,
+) crap.Options {
+	opts := crap.DefaultOptions()
+	opts.CoverProfile = coverProfile
+	opts.Stderr = stderr
+	opts.Exclude = config.LoadFromDir(moduleDir, stderr).Exclude
+	opts.ComplexityProvider = goprovider.NewComplexityProvider()
+	opts.LineCoverageProvider = &goprovider.GoLineCoverageProvider{Stderr: stderr, Short: short}
+	if ccProvider != nil {
+		opts.ContractCoverageProvider, opts.SSADegradedDetails = goprovider.PrebuildContractCoverage(
+			ccProvider, patterns, moduleDir)
+	}
+	return opts
+}
+
 // runCRAPStep runs the CRAP analysis pipeline and returns the JSON output
 // alongside the typed CRAPload and GazeCRAPload values for threshold
 // evaluation (avoiding a second JSON unmarshal in EvaluateThresholds).
@@ -118,19 +145,13 @@ type crapStepResult struct {
 // (FR-001, FR-002). An empty string uses the default internal generation path.
 //
 // ccProvider is an optional ContractCoverageProvider for GazeCRAP scoring.
-// When non-nil, it is set on crap.Options.ContractCoverageProvider, enabling
-// GazeCRAP scores, quadrant classification, and GazeCRAPload computation.
-// When nil, only line-coverage-based CRAP scores are produced (spec 022).
+// When non-nil, it is prebuilt once (see buildCRAPStepOptions) so its stashed
+// SSA-degradation details reach crap.Options.SSADegradedDetails, and the
+// replay provider enables GazeCRAP scores, quadrant classification, and
+// GazeCRAPload computation. When nil, only line-coverage-based CRAP scores
+// are produced (spec 022).
 func runCRAPStep(patterns []string, moduleDir string, coverProfile string, stderr io.Writer, ccProvider crap.ContractCoverageProvider, short bool) (*crapStepResult, error) {
-	opts := crap.DefaultOptions()
-	opts.CoverProfile = coverProfile
-	opts.Stderr = stderr
-	opts.Exclude = config.LoadFromDir(moduleDir, stderr).Exclude
-	opts.ComplexityProvider = goprovider.NewComplexityProvider()
-	opts.LineCoverageProvider = &goprovider.GoLineCoverageProvider{Stderr: stderr, Short: short}
-	if ccProvider != nil {
-		opts.ContractCoverageProvider = ccProvider
-	}
+	opts := buildCRAPStepOptions(patterns, moduleDir, coverProfile, stderr, ccProvider, short)
 
 	rpt, err := crap.Analyze(patterns, moduleDir, opts)
 	if err != nil {

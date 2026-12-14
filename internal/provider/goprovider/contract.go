@@ -337,6 +337,13 @@ type contractCoverageDeps struct {
 // degraded), index-aligned with the second by construction (spec 041,
 // R4). Returns nil reports if any step fails.
 //
+// Failure visibility (FR-005): a load failure (steps 1 or 3 — the two
+// packages.Load sources) emits a cause-bearing warning sanitized via
+// quality.SanitizeCause, but the package is NOT marked SSA-degraded
+// (data-model.md §5: load failure ≠ SSA degradation; no SSA was
+// attempted). Only an SSA build failure in quality.Assess (step 4)
+// produces a degraded entry.
+//
 // The optional deps parameter enables dependency injection for
 // testing. When omitted (or when individual fields are nil),
 // production implementations are used as defaults.
@@ -372,6 +379,15 @@ func analyzePackageCoverage(
 	// Step 1: Analyze (Spec 001).
 	results, err := d.loadAndAnalyze(pkgPath, analysisOpts)
 	if err != nil {
+		// Load/analysis failure: surface the sanitized cause on the same
+		// warning channel (FR-005) but keep the package out of the
+		// degraded list — load failure is not SSA degradation; no SSA
+		// was attempted (data-model.md §5).
+		if stderr != nil {
+			_, _ = fmt.Fprintf(stderr,
+				"warning: package %s could not be analyzed: %s, contract coverage unavailable\n",
+				pkgPath, quality.SanitizeCause(err.Error(), moduleDir))
+		}
 		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 	if len(results) == 0 {
@@ -387,6 +403,13 @@ func analyzePackageCoverage(
 	// Step 3: Load test package.
 	testPkg, err := d.loadTestPkg(pkgPath)
 	if err != nil {
+		// Test-package load failure: same cause-bearing warning channel
+		// (FR-005), still not SSA degradation (data-model.md §5).
+		if stderr != nil {
+			_, _ = fmt.Fprintf(stderr,
+				"warning: test package %s could not be loaded: %s, contract coverage unavailable\n",
+				pkgPath, quality.SanitizeCause(err.Error(), moduleDir))
+		}
 		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 
