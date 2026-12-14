@@ -95,7 +95,7 @@
 - [x] T025 [P] [US3] Add `SSAAllDegraded` derivation in `internal/crap/analyze.go` — `allDegraded = len(SSADegradedPackages) > 0 && len(SSADegradedPackages) == totalPackagesAttempted` where `totalPackagesAttempted = len(pkgPaths)` in `buildContractCoverageFuncImpl` path; set `Summary.SSAAllDegraded = &true` only when true (nil otherwise for omitempty)
 - [x] T026 [P] [US3] Add `SSAAllDegraded` derivation in `internal/aireport` pipeline — compute from `crap.Summary` or from `len(degradedPkgs)+len(healthy)` in runner, thread via `payload.go`/`compact.go`/`runner_steps.go`
 - [x] T027 [US3] Text header notice in `internal/crap/report.go` — new `writeAllDegradedHeader` before `--- Summary ---`, wording per contracts/all-degraded.md: `⚠ SSA analysis degraded in all packages — contract coverage and GazeCRAP are unavailable due to a tooling limitation, not a coverage gap.` + per-package list with causes; keep existing `writeSSADiagnostics` for per-package section
-- [ ] T028 [US3] Markdown callout in `internal/aireport/render_markdown.go` — new `writeAllDegradedCallout` as `> ⚠️` block at top of document before first section, suppressed otherwise; per R6
+- [x] T028 [US3] Markdown callout in `internal/aireport/render_markdown.go` — new `writeAllDegradedCallout` as `> ⚠️` block at top of document before first section, suppressed otherwise; per R6
 - [ ] T029 [US3] HTML banner in `internal/crap/crap.html.tmpl` when `ssa_all_degraded`
 - [ ] T030 [US3] Tests for all-degraded flag: synthetic all-degraded payload → `ssa_all_degraded == true` and header/callout present before summary; partial-degraded → flag absent and no header; healthy → both absent; external analyzer path → no SSA diagnostics at all (FR-010, SC-004, contracts/all-degraded.md negative cases)
 
