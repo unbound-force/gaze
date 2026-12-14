@@ -303,6 +303,41 @@ func TestRunProductionPipeline_AllDegradedQualityOnly(t *testing.T) {
 	}
 }
 
+// TestRunProductionPipeline_AllDegradedCRAPStepFailed pins the third
+// branch of the T026 merge gate: when the CRAP step fails, its
+// packages' SSA status is unknown, so a quality-only all-degraded
+// view must not set the payload flag — the claim cannot be made and
+// the CRAP error callout carries the failure instead
+// (contracts/all-degraded.md).
+func TestRunProductionPipeline_AllDegradedCRAPStepFailed(t *testing.T) {
+	var stderr bytes.Buffer
+	steps := fakeSteps()
+	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+		return nil, fmt.Errorf("crap analysis failed")
+	}
+	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+		return &qualityStepResult{
+			JSON:                json.RawMessage(`{"quality":"ok"}`),
+			AvgContractCoverage: intPtr(85),
+			SSADegraded:         true,
+			SSADegradedPackages: []string{"pkg/b"},
+			SSADegradedDetails:  []taxonomy.SSADegradedPackage{{Package: "pkg/b", Cause: "simulated from quality"}},
+			SSAAllDegraded:      true, // quality-only view: the failed CRAP step's status is unknown
+		}, nil
+	}
+
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	if err != nil {
+		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
+	}
+	if payload.Errors.CRAP == nil {
+		t.Fatal("expected non-nil CRAP error")
+	}
+	if payload.Summary.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false when the CRAP step failed — its packages' SSA status is unknown, so the all-degraded claim cannot be made")
+	}
+}
+
 func TestRunProductionPipeline_CRAPStepFails(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()

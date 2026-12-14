@@ -589,9 +589,12 @@ const unknownDegradedCause = "unknown"
 // The packages list is the alignment authority — the deterministic
 // repair rules for every input shape:
 //
-//   - details[i] is copied verbatim, cause included. Causes were
+//   - the cause is taken from details[i] verbatim — causes were
 //     sanitized once at capture (T017/T018) and are never re-sanitized
-//     here (single-sanitization rule, contracts/cause-format.md).
+//     here (single-sanitization rule, contracts/cause-format.md) —
+//     while the package always comes from ssaDegradedPkgs[i]: a
+//     details[i] whose Package disagrees with the authority list can
+//     never reach the result.
 //   - details entries past len(ssaDegradedPkgs) (malformed input:
 //     details longer than packages) are dropped, truncating details to
 //     the packages length.
@@ -610,7 +613,14 @@ func alignDegradedDetails(ssaDegradedPkgs []string, details []taxonomy.SSADegrad
 	aligned := make([]taxonomy.SSADegradedPackage, len(ssaDegradedPkgs))
 	for i, pkg := range ssaDegradedPkgs {
 		if i < len(details) {
-			aligned[i] = details[i]
+			// The packages list is the alignment authority
+			// (data-model.md §6): the cause is taken from
+			// details[i], but the package always comes from
+			// ssaDegradedPkgs[i] — every renderer composes
+			// "<package>: <cause>" from pkgs[i] + details[i].Cause,
+			// so a details[i].Package that disagrees with the
+			// authority list must never reach the result.
+			aligned[i] = taxonomy.SSADegradedPackage{Package: pkg, Cause: details[i].Cause}
 			continue
 		}
 		aligned[i] = taxonomy.SSADegradedPackage{Package: pkg, Cause: unknownDegradedCause}
