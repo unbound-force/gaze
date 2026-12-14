@@ -465,6 +465,14 @@ The `setup` input is required in practice whenever `analyzer` is set: the report
   `GH_TOKEN` before invoking the AI CLI.
 - Supply-chain-sensitive consumers may pin `uses:` to the release tag's
   commit SHA instead of the mutable tag.
+- Installing gaze compiles it on the report-job runner (`go install`), so the
+  runner's Go toolchain must satisfy the `go` directive of the pinned
+  `gaze-version`. Gaze releases that carry the Go 1.27 module directive
+  require Go 1.27.5 or newer; with `GOTOOLCHAIN=auto` (the Go default) an
+  older `go-version` input forwards automatically, while `GOTOOLCHAIN=local`
+  pinned below 1.27.5 fails the install with
+  `go.mod requires go >= 1.27.5`. `build-from-source: true` builds the
+  checked-out gaze tree and carries the same requirement.
 
 ## Coverage Profile Reuse
 
@@ -651,3 +659,7 @@ The AI adapter returned no content. Check that:
 - The `opencode-config` secret (reusable workflow) parses as strict JSON — a malformed config surfaces as "empty output"; validate it locally with `jq` before storing it
 
 See [AI Reports](ai-reports.md) for adapter-specific setup.
+
+### Every package reports SSA degradation
+
+Gaze's SSA quality analysis probes the `go` toolchain on `PATH` with a query that bypasses `GOTOOLCHAIN` forwarding. When that `go` binary is older than your module's `go` directive (a mixed-toolchain environment), the standard library is type-checked at the older version and SSA degrades on every package with tests — the report flags it as a tooling limitation (`ssa_all_degraded`), not a coverage gap. Run gaze with the toolchain matching your `go` directive on `PATH`, and unset any stale exported `GOROOT`; each degradation warning names the underlying error, which is the quickest confirmation of the mismatch.
