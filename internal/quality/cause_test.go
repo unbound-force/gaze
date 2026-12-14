@@ -1,4 +1,4 @@
-package goprovider
+package quality
 
 import (
 	"strings"
@@ -6,7 +6,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// sanitizeCause tests (T014)
+// SanitizeCause tests (T014)
 //
 // These tables pin the cause-format contract from
 // specs/041-ssa-go127-degradation/contracts/cause-format.md (FR-006) plus the
@@ -21,17 +21,15 @@ import (
 //   - HTML/markdown metacharacters are NOT escaped here; the render surfaces
 //     (T021–T023) own escaping
 //
-// TDD sequencing (T014 → T016): sanitizeCause is currently a compile-enabling
-// stub that returns its input unchanged. Rows whose sanitized result differs
-// from the raw cause are EXPECTED-RED until T016 implements the contract. The
-// guard rows (plain passthrough, the exactly-200-rune boundary, metacharacter
-// preservation, empty moduleDir) already pass against the stub and MUST keep
-// passing once the real implementation lands.
+// The family was implemented in T016 in internal/provider/goprovider and
+// relocated to this package in T017 (renamed/relocated, contract unchanged):
+// cause capture happens in Assess, which lives here, and goprovider already
+// imports quality — the reverse dependency would be an import cycle.
 // ---------------------------------------------------------------------------
 
 // TestSanitizeCause_ContractRules pins the exact sanitized output for each
 // FR-006 rule, the control-character stripping constraint, and the
-// escaping-is-not-sanitizeCause's-job constraint.
+// escaping-is-not-SanitizeCause's-job constraint.
 func TestSanitizeCause_ContractRules(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -195,9 +193,9 @@ exit status 2`,
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeCause(tt.cause, tt.moduleDir)
+			got := SanitizeCause(tt.cause, tt.moduleDir)
 			if got != tt.want {
-				t.Errorf("sanitizeCause(%q, %q) = %q, want %q", tt.cause, tt.moduleDir, got, tt.want)
+				t.Errorf("SanitizeCause(%q, %q) = %q, want %q", tt.cause, tt.moduleDir, got, tt.want)
 			}
 		})
 	}
@@ -274,17 +272,17 @@ func TestSanitizeCause_ScrubsNonModuleAbsolutePaths(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeCause(tt.cause, tt.moduleDir)
+			got := SanitizeCause(tt.cause, tt.moduleDir)
 			if got == "" {
-				t.Fatalf("sanitizeCause(%q, %q) = empty string, want non-empty", tt.cause, tt.moduleDir)
+				t.Fatalf("SanitizeCause(%q, %q) = empty string, want non-empty", tt.cause, tt.moduleDir)
 			}
 			for _, leak := range tt.forbidden {
 				if strings.Contains(got, leak) {
-					t.Errorf("sanitizeCause(%q, %q) = %q, which still leaks %q", tt.cause, tt.moduleDir, got, leak)
+					t.Errorf("SanitizeCause(%q, %q) = %q, which still leaks %q", tt.cause, tt.moduleDir, got, leak)
 				}
 			}
 			if !strings.Contains(got, tt.keep) {
-				t.Errorf("sanitizeCause(%q, %q) = %q, want it to retain %q", tt.cause, tt.moduleDir, got, tt.keep)
+				t.Errorf("SanitizeCause(%q, %q) = %q, want it to retain %q", tt.cause, tt.moduleDir, got, tt.keep)
 			}
 		})
 	}
@@ -343,9 +341,9 @@ func TestSanitizeCause_T016Boundaries(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeCause(tt.cause, tt.moduleDir)
+			got := SanitizeCause(tt.cause, tt.moduleDir)
 			if got != tt.want {
-				t.Errorf("sanitizeCause(%q, %q) = %q, want %q", tt.cause, tt.moduleDir, got, tt.want)
+				t.Errorf("SanitizeCause(%q, %q) = %q, want %q", tt.cause, tt.moduleDir, got, tt.want)
 			}
 		})
 	}
