@@ -113,7 +113,7 @@
 - [x] T031 [US4] Reproduce anomaly: on Go 1.27 fixture (or `gh-hud` clone), run `go test -coverprofile=coverage.out ./...` for ground truth, then `gaze crap --coverprofile=coverage.out ./... --format=json` and compare; check `(*Dispatcher).Sessions` and similar previously-0% functions (FR-011, quickstart.md §6)
 - [x] T032 [US4] Triage: if toolchain bump (Phase 3) already resolved 0% (non-zero after fix), document evidence and close with no further code change (R7 step 2 satisfied, SC-005 alternative)
 - [x] T033 [US4] If anomaly persists, audit `internal/crap/coverage.go` — `funcCoverage` block-to-function overlap, `findFunctions` AST extents, `resolveFilePath` profile→file mapping, `internal/crap/analyze.go:computeScores` join; known risks: `resolveFilePath` `""` silent drop, `findFunctions` fresh parse FileSet, `funcCoverage` early-break on `profile.Blocks` order
-- [ ] T034 [US4] If distinct join bug found, fix under FR-012/FR-013 — minimal change so unaffected functions’ CRAP/GazeCRAP/contract coverage unchanged, add regression test in `internal/crap/coverage_test.go` that would fail if 0% misreporting returned; if no bug (0% is correct measurement), document with evidence per SC-005
+- [x] T034 [US4] If distinct join bug found, fix under FR-012/FR-013 — minimal change so unaffected functions’ CRAP/GazeCRAP/contract coverage unchanged, add regression test in `internal/crap/coverage_test.go` that would fail if 0% misreporting returned; if no bug (0% is correct measurement), document with evidence per SC-005
 
 **Checkpoint**: US4 resolved — either fixed or documented with evidence. No scope creep beyond coverage-join/path-normalization paths.
 
