@@ -190,17 +190,17 @@ type qualityStepResult struct {
 	// SSADegradedPackages[i] with its degradation cause
 	// (taxonomy.SSADegradedPackage, FR-007). Copied verbatim from the
 	// step-level taxonomy.PackageSummary — the same object serialized into
-	// the quality JSON; empty until Phase 4 (T017) populates per-package
-	// causes in quality.Assess and the per-package loop aggregates them
-	// onto the summary.
+	// the quality JSON. The per-package loop aggregates one entry per
+	// degraded package, mirroring goprovider's buildCoverageMap (T018);
+	// the causes were captured and sanitized by quality.Assess (T017).
 	SSADegradedDetails []taxonomy.SSADegradedPackage
 
 	// SSAAllDegraded is true when every analyzable package degraded
 	// (FR-009) — a tooling limitation rather than a coverage gap. Plain
 	// bool per the single nullability contract (spec-review advisory);
-	// copied verbatim from the step-level taxonomy.PackageSummary and
-	// false until Phase 5 (T026) derives it from the degraded and
-	// attempted package counts.
+	// copied verbatim from the step-level taxonomy.PackageSummary, which
+	// derives it from the degraded and attempted package counts (T026,
+	// mirroring the crap.Summary derivation in T025).
 	SSAAllDegraded bool
 
 	SkippedTests     int
@@ -236,12 +236,14 @@ func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps 
 
 	var allReports []taxonomy.QualityReport
 	var degradedPkgs []string
+	var degradedDetails []taxonomy.SSADegradedPackage
 	totalSkipped := 0
 	var allSkippedNames []string
 	for _, pkgPath := range pkgPaths {
-		reports, degradedPkg, skipped, skippedNames := runQualityForPackage(pkgPath, gazeConfig, modPkgs, stderr, deps...)
+		reports, degradedPkg, detail, skipped, skippedNames := runQualityForPackage(pkgPath, moduleDir, gazeConfig, modPkgs, stderr, deps...)
 		if degradedPkg != "" {
 			degradedPkgs = append(degradedPkgs, degradedPkg)
+			degradedDetails = append(degradedDetails, detail)
 		}
 		allReports = append(allReports, reports...)
 		totalSkipped += skipped
@@ -257,6 +259,14 @@ func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps 
 	if len(degradedPkgs) > 0 {
 		summary.SSADegraded = true
 		summary.SSADegradedPackages = degradedPkgs
+		summary.SSADegradedDetails = degradedDetails
+		// Spec 041 T026: every attempted package degraded — count
+		// equality against the post-exclude pkgPaths mirrors the
+		// crap.Summary derivation (T025). Load failures produce no
+		// degraded entry, so a partially loaded run keeps the flag
+		// false; excluded or empty packages are not counted
+		// (contracts/all-degraded.md).
+		summary.SSAAllDegraded = len(degradedPkgs) == len(pkgPaths)
 	}
 	raw, err := cliutil.CaptureJSON(func(w io.Writer) error {
 		return quality.WriteJSON(w, allReports, summary)
@@ -283,19 +293,24 @@ func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps 
 
 // runQualityForPackage runs the quality pipeline on a single package.
 // modPkgs should be pre-resolved by the caller (hoist LoadModule out of loops).
-// Returns (nil, "", 0, nil) if the package has no tests or analysis fails.
+// Returns (nil, "", taxonomy.SSADegradedPackage{}, 0, nil) if the package
+// has no tests or analysis fails.
 // The second return value is the degraded package path (empty string
 // if not degraded, package path if SSA construction failed).
-// The third return value is the number of skipped test functions
+// The third return value is the cause-bearing degraded entry (zero value
+// when the package is not degraded), index-aligned with the second by
+// construction (spec 041 R4, mirroring goprovider.analyzePackageCoverage).
+// The fourth return value is the number of skipped test functions
 // (tests where no target function could be resolved).
-// The fourth return value is the names of skipped test functions.
+// The fifth return value is the names of skipped test functions.
 func runQualityForPackage(
 	pkgPath string,
+	moduleDir string,
 	gazeConfig *config.GazeConfig,
 	modPkgs []*packages.Package,
 	stderr io.Writer,
 	deps ...qualityPipelineDeps,
-) ([]taxonomy.QualityReport, string, int, []string) {
+) ([]taxonomy.QualityReport, string, taxonomy.SSADegradedPackage, int, []string) {
 	d := resolveQualityDeps(deps)
 
 	includeUnexported := loader.IsMainPkg(pkgPath)
@@ -305,24 +320,31 @@ func runQualityForPackage(
 	analysisOpts := analysis.Options{IncludeUnexported: includeUnexported}
 	results, err := d.loadAndAnalyze(pkgPath, analysisOpts)
 	if err != nil || len(results) == 0 {
-		return nil, "", 0, nil
+		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
 
 	cfg := gazeConfig
 	classified, err := d.classifyResults(results, pkgPath, cfg, modPkgs)
 	if err != nil || len(classified) == 0 {
-		return nil, "", 0, nil
+		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
 
 	testPkg, err := d.loadTestPkg(pkgPath)
 	if err != nil {
-		return nil, "", 0, nil
+		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
 
-	qualOpts := quality.Options{Stderr: stderr}
+	// ModuleDir lets Assess relativize absolute paths inside the sanitized
+	// SSA-degradation cause (quality.SanitizeCause, spec 041 T017) — the
+	// same wiring as goprovider.analyzePackageCoverage, so causes on this
+	// path stay module-relative (contracts/cause-format.md).
+	qualOpts := quality.Options{
+		Stderr:    stderr,
+		ModuleDir: moduleDir,
+	}
 	reports, summary, err := d.assess(classified, testPkg, qualOpts)
 	if err != nil {
-		return nil, "", 0, nil
+		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
 
 	skipped := 0
@@ -332,9 +354,32 @@ func runQualityForPackage(
 		skippedNames = summary.SkippedTestNames
 	}
 	if summary != nil && summary.SSADegraded {
-		return reports, pkgPath, skipped, skippedNames
+		return reports, pkgPath, degradedDetail(pkgPath, summary), skipped, skippedNames
 	}
-	return reports, "", skipped, skippedNames
+	return reports, "", taxonomy.SSADegradedPackage{}, skipped, skippedNames
+}
+
+// unknownDegradedCause is the fallback cause when a degraded summary
+// carries no sanitized cause. It mirrors quality.SanitizeCause's rule-5
+// fallback (contracts/cause-format.md) and goprovider's identically named
+// constant: the cause segment is always present, at least "unknown".
+const unknownDegradedCause = "unknown"
+
+// degradedDetail builds the index-aligned degraded entry for pkgPath from
+// the cause quality.Assess captured and sanitized at degradation (T017):
+// the entry's Package is always pkgPath — the same string appended to the
+// step-level degraded package list — and its Cause comes from
+// summary.SSADegradedDetails[0]. The cause is already sanitized at capture
+// and is not re-sanitized here (single sanitization per
+// contracts/cause-format.md); a degraded summary carrying no cause falls
+// back to unknownDegradedCause so the entry stays non-empty by contract.
+// Mirrors goprovider.degradedDetail (T018). summary MUST be non-nil.
+func degradedDetail(pkgPath string, summary *taxonomy.PackageSummary) taxonomy.SSADegradedPackage {
+	cause := unknownDegradedCause
+	if len(summary.SSADegradedDetails) > 0 && summary.SSADegradedDetails[0].Cause != "" {
+		cause = summary.SSADegradedDetails[0].Cause
+	}
+	return taxonomy.SSADegradedPackage{Package: pkgPath, Cause: cause}
 }
 
 // classifyStepResult holds the outputs of runClassifyStep.

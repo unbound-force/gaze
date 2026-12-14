@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/unbound-force/gaze/v2/internal/crap"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // fakeSteps returns a pipelineStepFuncs with all four steps returning
@@ -87,6 +88,14 @@ func TestRunProductionPipeline_AllStepsSucceed(t *testing.T) {
 	if len(payload.Summary.SSADegradedPackages) != 0 {
 		t.Errorf("expected empty SSADegradedPackages, got %v", payload.Summary.SSADegradedPackages)
 	}
+	// T026: healthy runs keep the all-degraded flag false and carry no
+	// degraded details (contracts/degraded-json.md).
+	if payload.Summary.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false when all steps succeed")
+	}
+	if len(payload.Summary.SSADegradedDetails) != 0 {
+		t.Errorf("expected empty SSADegradedDetails, got %v", payload.Summary.SSADegradedDetails)
+	}
 
 	// Classification counts should be propagated from classify step.
 	if payload.Summary.Contractual != 10 {
@@ -110,6 +119,11 @@ func TestRunProductionPipeline_CRAPStepSSADegradation(t *testing.T) {
 			GazeCRAPload:        intPtr(3),
 			TotalFunctions:      20,
 			SSADegradedPackages: []string{"pkg/degraded-from-crap"},
+			SSADegradedDetails: []taxonomy.SSADegradedPackage{{
+				Package: "pkg/degraded-from-crap",
+				Cause:   "simulated SSA build failure",
+			}},
+			SSAAllDegraded: true,
 		}, nil
 	}
 
@@ -132,6 +146,160 @@ func TestRunProductionPipeline_CRAPStepSSADegradation(t *testing.T) {
 	if !found {
 		t.Errorf("expected SSADegradedPackages to contain 'pkg/degraded-from-crap', got %v",
 			payload.Summary.SSADegradedPackages)
+	}
+	// T026: the CRAP step's details and all-degraded flag merge onto the
+	// payload summary alongside its packages.
+	if !payload.Summary.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=true when the CRAP step reports all-degraded")
+	}
+	detailFound := false
+	for _, d := range payload.Summary.SSADegradedDetails {
+		if d.Package == "pkg/degraded-from-crap" && d.Cause == "simulated SSA build failure" {
+			detailFound = true
+		}
+	}
+	if !detailFound {
+		t.Errorf("expected SSADegradedDetails to carry the CRAP step's cause, got %+v",
+			payload.Summary.SSADegradedDetails)
+	}
+}
+
+// TestRunProductionPipeline_AllDegradedBothSteps pins the canonical
+// all-degraded merge (T026): both steps derive true, so the payload flag
+// is true and both steps' details append alongside their packages.
+func TestRunProductionPipeline_AllDegradedBothSteps(t *testing.T) {
+	var stderr bytes.Buffer
+	steps := fakeSteps()
+	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+		return &crapStepResult{
+			JSON:                json.RawMessage(`{"crap":"ok"}`),
+			CRAPload:            intPtr(5),
+			GazeCRAPload:        intPtr(3),
+			TotalFunctions:      20,
+			SSADegradedPackages: []string{"pkg/a"},
+			SSADegradedDetails:  []taxonomy.SSADegradedPackage{{Package: "pkg/a", Cause: "simulated from crap"}},
+			SSAAllDegraded:      true,
+		}, nil
+	}
+	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+		return &qualityStepResult{
+			JSON:                json.RawMessage(`{"quality":"ok"}`),
+			AvgContractCoverage: intPtr(85),
+			SSADegraded:         true,
+			SSADegradedPackages: []string{"pkg/b"},
+			SSADegradedDetails:  []taxonomy.SSADegradedPackage{{Package: "pkg/b", Cause: "simulated from quality"}},
+			SSAAllDegraded:      true,
+		}, nil
+	}
+
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	if err != nil {
+		t.Fatalf("expected nil error, got: %v", err)
+	}
+	if !payload.Summary.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=true when both steps report all-degraded")
+	}
+	for _, want := range []string{"pkg/a", "pkg/b"} {
+		found := false
+		for _, pkg := range payload.Summary.SSADegradedPackages {
+			if pkg == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected SSADegradedPackages to contain %q, got %v", want, payload.Summary.SSADegradedPackages)
+		}
+	}
+	for _, want := range []taxonomy.SSADegradedPackage{
+		{Package: "pkg/a", Cause: "simulated from crap"},
+		{Package: "pkg/b", Cause: "simulated from quality"},
+	} {
+		found := false
+		for _, d := range payload.Summary.SSADegradedDetails {
+			if d == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected SSADegradedDetails to contain %+v, got %+v", want, payload.Summary.SSADegradedDetails)
+		}
+	}
+}
+
+// TestRunProductionPipeline_AllDegradedCRAPPriority pins the T026 merge
+// rule's direction: when the CRAP section ran, its prebuild's flag stands
+// — a quality-only all-degraded view of the post-exclude subset must not
+// over-flag the run, because the prebuild attempted a superset and
+// observed a healthy package (contracts/all-degraded.md: the flag MUST
+// NOT appear when only a subset of packages degraded).
+func TestRunProductionPipeline_AllDegradedCRAPPriority(t *testing.T) {
+	var stderr bytes.Buffer
+	steps := fakeSteps()
+	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+		return &crapStepResult{
+			JSON:                json.RawMessage(`{"crap":"ok"}`),
+			CRAPload:            intPtr(5),
+			GazeCRAPload:        intPtr(3),
+			TotalFunctions:      20,
+			SSADegradedPackages: []string{"pkg/a"},
+			SSAAllDegraded:      false, // partial: the prebuild saw a healthy package
+		}, nil
+	}
+	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+		return &qualityStepResult{
+			JSON:                json.RawMessage(`{"quality":"ok"}`),
+			AvgContractCoverage: intPtr(85),
+			SSADegraded:         true,
+			SSADegradedPackages: []string{"pkg/b"},
+			SSAAllDegraded:      true, // quality-only view: all its attempted packages degraded
+		}, nil
+	}
+
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	if err != nil {
+		t.Fatalf("expected nil error, got: %v", err)
+	}
+	if payload.Summary.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false when the CRAP step's attempted set has a healthy package")
+	}
+}
+
+// TestRunProductionPipeline_AllDegradedQualityOnly pins the quality-alone
+// branch of the T026 merge rule: with the CRAP section not selected, the
+// quality step's attempted set is the run's only SSA-degradation view, so
+// its derivation becomes the payload flag.
+func TestRunProductionPipeline_AllDegradedQualityOnly(t *testing.T) {
+	var stderr bytes.Buffer
+	steps := fakeSteps()
+	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+		return &qualityStepResult{
+			JSON:                json.RawMessage(`{"quality":"ok"}`),
+			AvgContractCoverage: intPtr(85),
+			SSADegraded:         true,
+			SSADegradedPackages: []string{"pkg/b"},
+			SSADegradedDetails:  []taxonomy.SSADegradedPackage{{Package: "pkg/b", Cause: "simulated from quality"}},
+			SSAAllDegraded:      true,
+		}, nil
+	}
+
+	sections, err := ParseSections([]string{"quality"})
+	if err != nil {
+		t.Fatalf("ParseSections: %v", err)
+	}
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, sections.Steps())
+	if err != nil {
+		t.Fatalf("expected nil error, got: %v", err)
+	}
+	if payload.CRAP != nil {
+		t.Error("expected no CRAP section payload")
+	}
+	if !payload.Summary.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=true from the quality step alone")
+	}
+	if len(payload.Summary.SSADegradedDetails) != 1 || payload.Summary.SSADegradedDetails[0].Package != "pkg/b" {
+		t.Errorf("expected SSADegradedDetails=[{pkg/b ...}], got %+v", payload.Summary.SSADegradedDetails)
 	}
 }
 

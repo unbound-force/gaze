@@ -368,7 +368,7 @@ func fakeDepsSuccess() qualityPipelineDeps {
 
 func TestRunQualityForPackage_DI_Success(t *testing.T) {
 	deps := fakeDepsSuccess()
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports == nil {
 		t.Fatal("expected non-nil reports on success path")
 	}
@@ -388,7 +388,7 @@ func TestRunQualityForPackage_DI_AnalysisError(t *testing.T) {
 	deps.loadAndAnalyze = func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return nil, fmt.Errorf("analysis failed")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on analysis error, got %d", len(reports))
 	}
@@ -405,7 +405,7 @@ func TestRunQualityForPackage_DI_EmptyResults(t *testing.T) {
 	deps.loadAndAnalyze = func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return []taxonomy.AnalysisResult{}, nil
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on empty results, got %d", len(reports))
 	}
@@ -422,7 +422,7 @@ func TestRunQualityForPackage_DI_ClassifyError(t *testing.T) {
 	deps.classifyResults = func(_ []taxonomy.AnalysisResult, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 		return nil, fmt.Errorf("classify failed")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on classify error, got %d", len(reports))
 	}
@@ -439,7 +439,7 @@ func TestRunQualityForPackage_DI_LoadTestError(t *testing.T) {
 	deps.loadTestPkg = func(_ string) (*packages.Package, error) {
 		return nil, fmt.Errorf("no test package found")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on loadTestPkg error, got %d", len(reports))
 	}
@@ -456,7 +456,7 @@ func TestRunQualityForPackage_DI_AssessError(t *testing.T) {
 	deps.assess = func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
 		return nil, nil, fmt.Errorf("assess failed")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on assess error, got %d", len(reports))
 	}
@@ -475,22 +475,54 @@ func TestRunQualityForPackage_DI_SSADegraded(t *testing.T) {
 			TotalTests:              1,
 			AverageContractCoverage: 50,
 			SSADegraded:             true,
-			SkippedTests:            2,
-			SkippedTestNames:        []string{"TestSkipA", "TestSkipB"},
+			SSADegradedDetails: []taxonomy.SSADegradedPackage{{
+				Package: "fake/pkg",
+				Cause:   "simulated SSA build failure",
+			}},
+			SkippedTests:     2,
+			SkippedTestNames: []string{"TestSkipA", "TestSkipB"},
 		}, nil
 	}
-	reports, degraded, skipped, skippedNames := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, detail, skipped, skippedNames := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports == nil {
 		t.Fatal("expected non-nil reports on SSA degradation")
 	}
 	if degraded != "fake/pkg" {
 		t.Errorf("expected degraded=%q, got %q", "fake/pkg", degraded)
 	}
+	// T026: the degraded entry carries the cause quality.Assess captured,
+	// normalized to the analyzed package path for index alignment.
+	if detail.Package != "fake/pkg" {
+		t.Errorf("expected detail.Package=%q, got %q", "fake/pkg", detail.Package)
+	}
+	if detail.Cause != "simulated SSA build failure" {
+		t.Errorf("expected detail.Cause=%q, got %q", "simulated SSA build failure", detail.Cause)
+	}
 	if skipped != 2 {
 		t.Errorf("expected 2 skipped, got %d", skipped)
 	}
 	if len(skippedNames) != 2 {
 		t.Errorf("expected 2 skipped names, got %d", len(skippedNames))
+	}
+}
+
+// TestRunQualityForPackage_DI_SSADegradedNoCause pins the fallback when a
+// degraded summary carries no sanitized cause: the entry stays non-empty
+// with Cause "unknown" (contracts/cause-format.md; mirrors goprovider's
+// degradedDetail fallback).
+func TestRunQualityForPackage_DI_SSADegradedNoCause(t *testing.T) {
+	deps := fakeDepsSuccess()
+	deps.assess = func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
+		return []taxonomy.QualityReport{syntheticQualityReport("Foo")}, &taxonomy.PackageSummary{
+			SSADegraded: true,
+		}, nil
+	}
+	_, degraded, detail, _, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
+	if degraded != "fake/pkg" {
+		t.Errorf("expected degraded=%q, got %q", "fake/pkg", degraded)
+	}
+	if detail.Package != "fake/pkg" || detail.Cause != unknownDegradedCause {
+		t.Errorf("expected detail={%s, %s}, got %+v", "fake/pkg", unknownDegradedCause, detail)
 	}
 }
 
@@ -512,6 +544,27 @@ func TestRunQualityStep_DI_SinglePackage(t *testing.T) {
 	}
 	if result.SSADegraded {
 		t.Error("expected SSADegraded=false")
+	}
+	if result.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false on a healthy package")
+	}
+	// Healthy runs are byte-identical: neither new degraded field may
+	// appear in the quality JSON (contracts/degraded-json.md).
+	var out struct {
+		Summary *taxonomy.PackageSummary `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(result.JSON, &out); err != nil {
+		t.Fatalf("unmarshalling quality JSON: %v", err)
+	}
+	if out.Summary == nil {
+		t.Fatal("expected non-nil summary in quality JSON")
+	}
+	if out.Summary.SSAAllDegraded {
+		t.Error("expected quality JSON summary without ssa_all_degraded")
+	}
+	if out.Summary.SSADegradedDetails != nil {
+		t.Errorf("expected quality JSON summary without ssa_degraded_details, got %+v",
+			out.Summary.SSADegradedDetails)
 	}
 }
 
@@ -572,6 +625,10 @@ func TestRunQualityStep_DI_SSADegradation(t *testing.T) {
 			TotalTests:              1,
 			AverageContractCoverage: 50,
 			SSADegraded:             true,
+			SSADegradedDetails: []taxonomy.SSADegradedPackage{{
+				Package: "fake/pkg",
+				Cause:   "simulated SSA build failure",
+			}},
 		}, nil
 	}
 	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", io.Discard, deps)
@@ -583,6 +640,94 @@ func TestRunQualityStep_DI_SSADegradation(t *testing.T) {
 	}
 	if len(result.SSADegradedPackages) != 1 || result.SSADegradedPackages[0] != "fake/pkg" {
 		t.Errorf("expected SSADegradedPackages=[fake/pkg], got %v", result.SSADegradedPackages)
+	}
+	// T026: aggregated details are index-aligned with the packages list.
+	if len(result.SSADegradedDetails) != 1 ||
+		result.SSADegradedDetails[0] != (taxonomy.SSADegradedPackage{Package: "fake/pkg", Cause: "simulated SSA build failure"}) {
+		t.Errorf("expected SSADegradedDetails=[{fake/pkg simulated SSA build failure}], got %+v",
+			result.SSADegradedDetails)
+	}
+	// T026: the only attempted package degraded → all-degraded.
+	if !result.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=true when the only attempted package degraded")
+	}
+	// T026: the derivation must land before the JSON capture so the
+	// quality JSON carries the flag and details (contracts/degraded-json.md).
+	var out struct {
+		Summary *taxonomy.PackageSummary `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(result.JSON, &out); err != nil {
+		t.Fatalf("unmarshalling quality JSON: %v", err)
+	}
+	if out.Summary == nil {
+		t.Fatal("expected non-nil summary in quality JSON")
+	}
+	if !out.Summary.SSAAllDegraded {
+		t.Error("expected quality JSON summary ssa_all_degraded=true")
+	}
+	if len(out.Summary.SSADegradedDetails) != 1 || out.Summary.SSADegradedDetails[0].Cause != "simulated SSA build failure" {
+		t.Errorf("expected quality JSON summary ssa_degraded_details with cause, got %+v",
+			out.Summary.SSADegradedDetails)
+	}
+}
+
+// TestRunQualityStep_DI_SSAPartialDegradation pins the T026 derivation's
+// negative case (contracts/all-degraded.md): one degraded package of two
+// attempted keeps SSAAllDegraded false and out of the quality JSON, while
+// the per-package details still flow.
+func TestRunQualityStep_DI_SSAPartialDegradation(t *testing.T) {
+	deps := fakeDepsSuccess()
+	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
+		return []string{"fake/pkg1", "fake/pkg2"}, nil
+	}
+	deps.loadTestPkg = func(pkgPath string) (*packages.Package, error) {
+		return &packages.Package{Name: pkgPath, PkgPath: pkgPath}, nil
+	}
+	deps.assess = func(_ []taxonomy.AnalysisResult, testPkg *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
+		summary := &taxonomy.PackageSummary{
+			TotalTests:              1,
+			AverageContractCoverage: 50,
+		}
+		if testPkg.PkgPath == "fake/pkg1" {
+			summary.SSADegraded = true
+			summary.SSADegradedDetails = []taxonomy.SSADegradedPackage{{
+				Package: testPkg.PkgPath,
+				Cause:   "simulated SSA build failure",
+			}}
+		}
+		return []taxonomy.QualityReport{syntheticQualityReport("Foo")}, summary, nil
+	}
+	result, err := runQualityStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.SSADegraded {
+		t.Error("expected SSADegraded=true")
+	}
+	if len(result.SSADegradedPackages) != 1 || result.SSADegradedPackages[0] != "fake/pkg1" {
+		t.Errorf("expected SSADegradedPackages=[fake/pkg1], got %v", result.SSADegradedPackages)
+	}
+	if len(result.SSADegradedDetails) != 1 || result.SSADegradedDetails[0].Package != "fake/pkg1" {
+		t.Errorf("expected one detail for fake/pkg1, got %+v", result.SSADegradedDetails)
+	}
+	if result.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false when only 1 of 2 attempted packages degraded")
+	}
+	var out struct {
+		Summary *taxonomy.PackageSummary `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(result.JSON, &out); err != nil {
+		t.Fatalf("unmarshalling quality JSON: %v", err)
+	}
+	if out.Summary == nil {
+		t.Fatal("expected non-nil summary in quality JSON")
+	}
+	if out.Summary.SSAAllDegraded {
+		t.Error("expected quality JSON summary ssa_all_degraded absent (false)")
+	}
+	if len(out.Summary.SSADegradedDetails) != 1 || out.Summary.SSADegradedDetails[0].Package != "fake/pkg1" {
+		t.Errorf("expected quality JSON summary ssa_degraded_details for fake/pkg1, got %+v",
+			out.Summary.SSADegradedDetails)
 	}
 }
 
