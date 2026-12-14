@@ -128,7 +128,7 @@
 - [x] T037 Update `AGENTS.md` Recent Changes entry for this feature (toolchain bump, cause-bearing diagnostics, all-degraded flag, matrix)
 - [x] T038 File website issue in `unbound-force/website` for new JSON fields (`ssa_degraded_details`, `ssa_all_degraded`) and toolchain docs
 - [x] T039 Run `quickstart.md` validation — all 7 scenarios §1–§7 pass: toolchain version, Go 1.27 SSA success, cause-bearing warnings, all-degraded header, no regression on 1.24/1.25, coverage anomaly, CI verification
-- [ ] T040 CI parity run — `go test -race -count=1 -short ./...` and `go test -race -count=1 -run TestRunSelfCheck -timeout 30m ./cmd/gaze/...` and `golangci-lint run` all pass locally; push and verify `CI OK` with three-entry matrix (`1.24`, `1.25`, `1.27`) green, dogfood `gaze report` JSON (thresholds 38/6/8) consistent with pre-change baseline per plan.md Coverage Strategy
+- [x] T040 CI parity run — `go test -race -count=1 -short ./...` and `go test -race -count=1 -run TestRunSelfCheck -timeout 30m ./cmd/gaze/...` and `golangci-lint run` all pass locally; push and verify `CI OK` with three-entry matrix (`1.24`, `1.25`, `1.27`) green, dogfood `gaze report` JSON (thresholds 38/6/8) consistent with pre-change baseline per plan.md Coverage Strategy
 
 ---
 
