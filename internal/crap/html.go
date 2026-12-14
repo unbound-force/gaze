@@ -6,6 +6,8 @@ import (
 	"html/template"
 	"io"
 	"sort"
+
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 //go:embed crap.html.tmpl
@@ -51,7 +53,14 @@ type crapHTMLSummary struct {
 	WorstCRAP           []crapHTMLScore
 	WorstGazeCRAP       []crapHTMLScore
 	RecommendedActions  []crapHTMLAction
-	SSADegradedPackages []string
+
+	// SSADegradedEntries are the composed degraded-packages list rows:
+	// "<package>: <cause>" per entry, or the package name alone when the
+	// cause is absent, misaligned, or empty. Plain strings, never
+	// template.HTML — html/template applies contextual escaping, the
+	// single escaping boundary for this surface (spec 041 T023 binding
+	// advisory #1).
+	SSADegradedEntries []string
 }
 
 type crapHTMLCount struct {
@@ -198,7 +207,7 @@ func buildCRAPHTMLSummary(summary Summary) crapHTMLSummary {
 		AvgContractCoverage: optionalFloatValue(summary.AvgContractCoverage),
 		WorstCRAP:           buildCRAPHTMLScores(summary.WorstCRAP),
 		WorstGazeCRAP:       buildCRAPHTMLScores(summary.WorstGazeCRAP),
-		SSADegradedPackages: summary.SSADegradedPackages,
+		SSADegradedEntries:  degradedHTMLEntries(summary.SSADegradedPackages, summary.SSADegradedDetails),
 	}
 
 	if len(summary.QuadrantCounts) > 0 {
@@ -228,6 +237,46 @@ func buildCRAPHTMLSummary(summary Summary) crapHTMLSummary {
 		view.RecommendedActions = append(view.RecommendedActions, actionView)
 	}
 	return view
+}
+
+// degradedHTMLEntries composes the SSA-degraded packages list for the
+// HTML view: entry i pairs pkgs[i] with its sanitized degradation cause
+// (specs/041-ssa-go127-degradation/contracts/cause-format.md, FR-005).
+// The packages list is the alignment authority — the same contract as
+// the text (writeSSADiagnostics) and markdown (ssaCalloutEntry)
+// surfaces: extra detail entries are dropped, and an empty packages
+// list yields nil so the template omits the section on healthy runs.
+//
+// Entries are plain strings, deliberately not template.HTML:
+// html/template applies contextual escaping at render time, which is
+// the single escaping boundary for this surface (human-approved
+// advisory #1 — the sanitizer passes <, >, &, and quotes through
+// untouched). Both helpers here stay at cyclomatic complexity 3 so
+// even zero mapped contract coverage keeps GazeCRAP (cc² + cc = 12)
+// below the 15 threshold that the zero-headroom dogfood gate counts
+// against.
+func degradedHTMLEntries(pkgs []string, details []taxonomy.SSADegradedPackage) []string {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	entries := make([]string, len(pkgs))
+	for i, pkg := range pkgs {
+		entries[i] = degradedHTMLEntry(pkg, details, i)
+	}
+	return entries
+}
+
+// degradedHTMLEntry pairs one degraded package with its degradation
+// cause as "<package>: <cause>". The cause is read from details[i] —
+// the lists are index-aligned by contract — and a cause-less entry
+// (details absent, misaligned with the packages list, or empty) falls
+// back to the package name alone, never a dangling ": " (spec 041
+// T023, mirroring ssaCalloutEntry).
+func degradedHTMLEntry(pkg string, details []taxonomy.SSADegradedPackage, i int) string {
+	if i >= len(details) || details[i].Cause == "" {
+		return pkg
+	}
+	return pkg + ": " + details[i].Cause
 }
 
 func buildCRAPHTMLComparison(result *ComparisonResult) *crapHTMLComparison {
