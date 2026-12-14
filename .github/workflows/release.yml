@@ -111,7 +111,7 @@ jobs:
     uses: jflowers/ship/.github/workflows/go-release.yml@89679f740f9a24b84eeb70d28ccefec616313f01 # v0.13.0
     with:
       tag: ${{ inputs.tag }}
-      ci_checks: '["Unit + Integration Tests (Go 1.24)", "Unit + Integration Tests (Go 1.25)", "MegaLinter"]'
+      ci_checks: '["Unit + Integration Tests (Go 1.26)", "MegaLinter"]'
       # Ship's default too; explicit so rc tags (vX.Y.Z-rc.N) keep working
       # if that default ever changes.
       allow_prerelease: true

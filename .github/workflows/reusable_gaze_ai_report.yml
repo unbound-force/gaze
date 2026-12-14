@@ -88,7 +88,7 @@ on:
       go-version:
         description: "Go toolchain version for setup-go."
         required: false
-        default: "1.25"
+        default: "1.26"
         type: string
       analyzer:
         description: "External analyzer binary to use (e.g. gaze-analyzer-typescript). When empty, Go-native analysis is used."

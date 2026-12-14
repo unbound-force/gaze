@@ -6,7 +6,7 @@ This guide covers everything you need to set up a development environment, build
 
 ### Prerequisites
 
-- **Go 1.25.0 or later** (the `go.mod` directive requires `go 1.25.0`)
+- **Go 1.26.0 or later** (the `go.mod` directive requires `go 1.26.0`)
 - **golangci-lint v2** for linting
 - **Git** for version control
 

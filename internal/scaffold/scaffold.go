@@ -389,7 +389,7 @@ func resolveCIPin(opts Options, variant ciVariant) (string, error) {
 // matches the reusable AI-report workflow's own go-version input
 // default, so a fallback workflow still runs the Go version the
 // reusable workflow would have chosen for itself (design D5).
-const defaultGoVersion = "1.25"
+const defaultGoVersion = "1.26"
 
 // defaultNodeVersion is the Node.js version substituted into the
 // generated CI workflow for Node projects (when package.json is

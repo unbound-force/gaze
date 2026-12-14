@@ -4,7 +4,7 @@ Gaze is a single binary with no runtime dependencies. Choose the installation me
 
 ## Prerequisites
 
-- **Go 1.25.0 or later** is required for `go install` and building from source. Check your version with `go version`.
+- **Go 1.26.0 or later** is required for `go install` and building from source. Check your version with `go version`.
 - **macOS (darwin)** or **Linux** on **amd64** or **arm64** architectures. Windows is not currently supported.
 
 ## Homebrew (recommended)
@@ -21,7 +21,7 @@ Homebrew binaries for macOS are code-signed with an Apple Developer ID certifica
 
 Earlier evidenced v2 tags used an incompatible module path and cannot be
 installed with the Go toolchain. After a corrected stable release is published
-from the `/v2` module path, install it with Go 1.25.0 or later:
+from the `/v2` module path, install it with Go 1.26.0 or later:
 
 ```bash
 go install github.com/unbound-force/gaze/v2/cmd/gaze@latest
