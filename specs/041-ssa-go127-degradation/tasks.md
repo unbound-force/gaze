@@ -52,8 +52,8 @@
 - [x] T009 [US1] Bump `go` directive in `go.mod` to `go 1.27.5` (per R1; if `actions/setup-go` offers `1.27` as latest patch, directive pins to vibe-check-validated `1.27.5`)
 - [x] T010 [US1] Bump `golang.org/x/tools` to `v0.54.0` (or latest `v0.54.x` patch carrying Go 1.27 support) in `go.mod`, run `go mod tidy`, verify `go list -m golang.org/x/tools` and `go build ./...` on Go 1.27 toolchain
 - [x] T011 [US1] Update CI matrix in `.github/workflows/test.yml` — change `go-version: ["1.24", "1.25"]` to `["1.24", "1.25", "1.27"]` in both `unit-and-integration` and `e2e` jobs; keep release-validation guards on `1.25` and threshold check on `1.24` per R2
-- [ ] T012 [US1] Verify fix on Go 1.27 module: build `gaze` (`go build -o /tmp/gaze ./cmd/gaze`), run `gaze report` and `gaze crap --coverprofile=... --format=json` against Go 1.27 fixture or `jflowers/gh-hud` clone at `go 1.27.5`; assert SC-001 — zero version-gap degraded packages, `avgContractCoverage` non-nil, quadrant_counts non-zero, no version-gap warning (SC-002)
-- [ ] T013 [US1] Verify no regression on Go 1.24/1.25: run existing test suite on older fixtures, compare CRAP/GazeCRAP/contract coverage within regression tolerances vs T001 baselines; `CI OK` passes on all three matrix entries (SC-006, SC-007)
+- [x] T012 [US1] Verify fix on Go 1.27 module: build `gaze` (`go build -o /tmp/gaze ./cmd/gaze`), run `gaze report` and `gaze crap --coverprofile=... --format=json` against Go 1.27 fixture or `jflowers/gh-hud` clone at `go 1.27.5`; assert SC-001 — zero version-gap degraded packages, `avgContractCoverage` non-nil, quadrant_counts non-zero, no version-gap warning (SC-002)
+- [x] T013 [US1] Verify no regression on Go 1.24/1.25: run existing test suite on older fixtures, compare CRAP/GazeCRAP/contract coverage within regression tolerances vs T001 baselines; `CI OK` passes on all three matrix entries (SC-006, SC-007)
 
 **Checkpoint**: US1 fully functional — Go 1.27 modules get contract coverage, older modules unchanged. Dogfood thresholds `38/6/8` unchanged; `gaze crap --format=json ./...` baseline compared, gate not edited.
 
@@ -66,13 +66,13 @@
 
 ### Tests for User Story 2 (write first, ensure they fail before implementation)
 
-- [ ] T014 [P] [US2] Unit tests for `sanitizeCause` in `internal/provider/goprovider/contract_test.go` — table-driven: first line only, TrimSpace, 200-rune cap with `…` marker, module-relative path replacement, empty/whitespace → `unknown`, multi-line with stack trace trimmed (contracts/cause-format.md)
-- [ ] T015 [P] [US2] Contract tests for dual-field alignment and schema: synthetic degraded payload where `SSADegradedPackages` and `SSADegradedDetails` index-aligned, same cardinality, same order; healthy payload byte-identical; schema accepts new fields, old fields unchanged
+- [x] T014 [P] [US2] Unit tests for `sanitizeCause` in `internal/provider/goprovider/contract_test.go` — table-driven: first line only, TrimSpace, 200-rune cap with `…` marker, module-relative path replacement, empty/whitespace → `unknown`, multi-line with stack trace trimmed (contracts/cause-format.md)
+- [x] T015 [P] [US2] Contract tests for dual-field alignment and schema: synthetic degraded payload where `SSADegradedPackages` and `SSADegradedDetails` index-aligned, same cardinality, same order; healthy payload byte-identical; schema accepts new fields, old fields unchanged
 
 ### Implementation for User Story 2
 
-- [ ] T016 [US2] Implement `sanitizeCause(cause string, moduleDir string) string` in `internal/provider/goprovider/contract.go` per research.md R5 — split on `\n` take [0], TrimSpace, `strings.ReplaceAll` moduleDir→`.`-relative, truncate to 200 runes with `…` (depends on T014)
-- [ ] T017 [US2] Capture cause in `internal/quality/quality.go` — when `buildSSA(testPkg)` fails in `Assess`, sanitize `err` via `sanitizeCause` and store in `PackageSummary.SSADegradedDetails[0].Cause` (single-entry per Assess call, shape matching multi-package container per R4); update warning at `quality.go:132` to use sanitized cause
+- [x] T016 [US2] Implement `sanitizeCause(cause string, moduleDir string) string` in `internal/provider/goprovider/contract.go` per research.md R5 — split on `\n` take [0], TrimSpace, `strings.ReplaceAll` moduleDir→`.`-relative, truncate to 200 runes with `…` (depends on T014)
+- [x] T017 [US2] Capture cause in `internal/quality/quality.go` — when `buildSSA(testPkg)` fails in `Assess`, sanitize `err` via `sanitizeCause` and store in `PackageSummary.SSADegradedDetails[0].Cause` (single-entry per Assess call, shape matching multi-package container per R4); update warning at `quality.go:132` to use sanitized cause
 - [ ] T018 [US2] Thread cause in `internal/provider/goprovider/contract.go:analyzePackageCoverage` — on `summary.SSADegraded == true`, read `summary.SSADegradedDetails[0].Cause` into local `degradedDetails` slice alongside `degradedPkgs`; change warning from `warning: SSA degraded for <pkg>, contract coverage unavailable` to `warning: SSA degraded for <pkg>: <cause>, contract coverage unavailable` with sanitized cause
 - [ ] T019 [US2] Thread cause in `internal/provider/goprovider/contract.go:buildContractCoverageFuncImpl` — collect `degradedDetails` across `pkgPaths` loop, return via `crap.Options.SSADegradedDetails` (Options path per R4, avoids ContractCoverageProvider interface change); also handle load-error source from `packages.Load` errors via same channel
 - [ ] T020 [US2] Propagate in `internal/crap/analyze.go` — copy `SSADegradedDetails` from `Options` into `Summary.SSADegradedDetails` (same cardinality/order as `SSADegradedPackages`)
