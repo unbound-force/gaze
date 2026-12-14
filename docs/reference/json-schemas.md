@@ -100,7 +100,8 @@ Gaze embeds JSON Schemas (Draft 2020-12) for the analyze, quality, and crap outp
       ],
       "metadata": {
         "gaze_version": "0.9.0",
-        "go_version": "go1.25.0",
+        "language": "go",
+        "language_version": "go1.27.5",
         "duration_ms": 142,
         "timestamp": "2026-04-08T10:30:00Z",
         "warnings": null
@@ -165,6 +166,17 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
 | `worst_gaze_crap` | `Score[]?` | Top functions by GazeCRAP score |
 | `recommended_actions` | `RecommendedAction[]?` | Prioritized remediation list (top 20) |
 | `ssa_degraded_packages` | `string[]?` | Packages where SSA construction failed |
+| `ssa_degraded_details` | `SSADegradedPackage[]?` | Per-package SSA degradation records with the sanitized cause of each failure; index-aligned with `ssa_degraded_packages` (same package at position `i`). Present only when at least one package degraded. |
+| `ssa_all_degraded` | `bool?` | `true` when SSA construction failed for every analyzed package in the run — a tooling limitation, not a coverage gap. Present only when `true`; healthy and partially degraded runs omit the field. |
+
+### SSADegradedPackage
+
+The cause-bearing entry type behind `ssa_degraded_details`, referenced from both the CRAP `Summary` and the quality `PackageSummary`. Populated only by Go-native SSA analysis — external-analyzer runs never emit SSA degradation fields.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `package` | `string` | Full import path of the degraded package |
+| `cause` | `string` | One-line sanitized reason SSA construction failed: first line of the underlying error only, ANSI escapes and control characters stripped, paths under the module root relativized (all other absolute paths replaced with `<path>`), capped at 200 runes (`…` when truncated), and `unknown` when no error text survives |
 
 ### Annotated Example
 
@@ -176,13 +188,13 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
       "function": "(*Store).Save",
       "file": "store.go",
       "line": 42,
+      "end_line": 58,
       "complexity": 8,
       "line_coverage": 85.0,
       "crap": 10.2,
       "contract_coverage": 66.7,
       "gaze_crap": 14.1,
-      "quadrant": "Q1_Safe",
-      "fix_strategy": null
+      "quadrant": "Q1_Safe"
     }
   ],
   "summary": {
@@ -209,8 +221,7 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
     },
     "worst_crap": [],
     "worst_gaze_crap": [],
-    "recommended_actions": [],
-    "ssa_degraded_packages": []
+    "recommended_actions": []
   }
 }
 ```
@@ -279,6 +290,8 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
 | `worst_coverage_tests` | `QualityReport[]?` | No | Bottom 5 tests by coverage |
 | `ssa_degraded` | `bool` | No | `true` when SSA construction failed (partial results) |
 | `ssa_degraded_packages` | `string[]` | No | Package paths where SSA construction failed |
+| `ssa_degraded_details` | `SSADegradedPackage[]` | No | Per-package SSA degradation records with sanitized causes, index-aligned with `ssa_degraded_packages` |
+| `ssa_all_degraded` | `bool` | No | `true` when SSA construction failed for every analyzed package in the run (a tooling limitation, not a coverage gap); present only when `true` |
 | `reason` | `string` | No | Stable degradation identifier when metrics are unavailable (`test_mapping_unavailable` or `test_mapping_error`) |
 | `classification_counts` | `ClassificationCounts?` | No | Module-wide distribution of side effects by classification (contractual/incidental/ambiguous); external analyzers only |
 
@@ -345,7 +358,8 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
       "assertion_detection_confidence": 100,
       "metadata": {
         "gaze_version": "0.9.0",
-        "go_version": "go1.25.0",
+        "language": "go",
+        "language_version": "go1.27.5",
         "duration_ms": 89,
         "timestamp": "2026-04-08T10:30:00Z",
         "warnings": [
@@ -359,8 +373,7 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
     "average_contract_coverage": 75.0,
     "total_over_specifications": 1,
     "assertion_detection_confidence": 95,
-    "ssa_degraded": false,
-    "ssa_degraded_packages": []
+    "ssa_degraded": false
   }
 }
 ```
@@ -372,6 +385,8 @@ The CRAP JSON output follows a formal embedded schema (`CrapSchema` in `internal
 **Command**: `gaze report <packages> --format=json`
 
 The report JSON output combines the results of all four analysis operations into a single payload. It includes CRAP scores, quality reports, classification counts, and document scan results. This is the same payload that is sent to the AI adapter in text mode.
+
+The embedded `crap` and `quality` sections hold the raw `--format=json` output of those commands, so `crap.summary` and `quality.quality_summary` carry the same fields documented above — including `ssa_degraded_details` and `ssa_all_degraded` on degraded runs.
 
 The structure is an internal format used by the report pipeline. For stable, well-defined schemas, prefer using `gaze analyze`, `gaze crap`, or `gaze quality` with `--format=json` individually.
 
