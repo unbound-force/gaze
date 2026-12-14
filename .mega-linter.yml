@@ -30,7 +30,7 @@ FILTER_REGEX_EXCLUDE: '(\.specify/templates/|\.opencode/|testdata/)'
 MARKDOWN_MARKDOWNLINT_FILTER_REGEX_EXCLUDE: '(\.specify/|\.opencode/|specs/|\.uf/|openspec/changes/|internal/scaffold/assets/|internal/aireport/assets/|openspec/schemas/)'
 
 # Markdownlint gate is blocking (design D3, openspec change
-# reduce-markdownlint-noise-from-generated): MegaLinter v9.3.0 registers
+# reduce-markdownlint-noise-from-generated): MegaLinter v9.6.0 registers
 # markdownlint with is_formatter: true, so disable_errors defaults to true —
 # every markdownlint finding this repo ever reported was a warning
 # ("non blocking error(s)") that never failed the check. This override makes
