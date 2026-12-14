@@ -3,6 +3,7 @@ package goprovider
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -244,7 +245,7 @@ func TestAnalyzePackageCoverage_DI_AnalysisError(t *testing.T) {
 		return nil, errors.New("analysis failed")
 	}
 	var stderr bytes.Buffer
-	reports, degradedPkg, _ := analyzePackageCoverage(
+	reports, degradedPkg, detail := analyzePackageCoverage(
 		"example.com/pkg", ".", config.DefaultConfig(), &stderr, deps,
 	)
 	if reports != nil {
@@ -252,6 +253,11 @@ func TestAnalyzePackageCoverage_DI_AnalysisError(t *testing.T) {
 	}
 	if degradedPkg != "" {
 		t.Errorf("expected empty degradedPkg, got %q", degradedPkg)
+	}
+	// Load failure is not SSA degradation (data-model §5): the error path
+	// bypasses the degraded-details channel entirely.
+	if detail != (taxonomy.SSADegradedPackage{}) {
+		t.Errorf("expected zero degraded detail on analysis error, got %+v", detail)
 	}
 }
 
@@ -295,7 +301,7 @@ func TestAnalyzePackageCoverage_DI_LoadTestError(t *testing.T) {
 		return nil, errors.New("no test files")
 	}
 	var stderr bytes.Buffer
-	reports, degradedPkg, _ := analyzePackageCoverage(
+	reports, degradedPkg, detail := analyzePackageCoverage(
 		"example.com/pkg", ".", config.DefaultConfig(), &stderr, deps,
 	)
 	if reports != nil {
@@ -303,6 +309,11 @@ func TestAnalyzePackageCoverage_DI_LoadTestError(t *testing.T) {
 	}
 	if degradedPkg != "" {
 		t.Errorf("expected empty degradedPkg, got %q", degradedPkg)
+	}
+	// Load failure is not SSA degradation (data-model §5): the error path
+	// bypasses the degraded-details channel entirely.
+	if detail != (taxonomy.SSADegradedPackage{}) {
+		t.Errorf("expected zero degraded detail on loadTestPkg error, got %+v", detail)
 	}
 }
 
@@ -401,6 +412,68 @@ func TestAnalyzePackageCoverage_DI_SSADegradedWithoutCause(t *testing.T) {
 	if stderr.String() != wantWarning {
 		t.Errorf("stderr = %q, want %q", stderr.String(), wantWarning)
 	}
+}
+
+// TestAnalyzePackageCoverage_DI_LoadFailureWarnsSanitizedCauseNotDegraded
+// pins the load-error clause of the R4 Options path (FR-005): a
+// packages.Load failure (steps 1 and 3) emits a cause-bearing warning
+// sanitized via quality.SanitizeCause, while the package stays OUT of
+// the degraded list — load failure is not SSA degradation
+// (data-model.md §5).
+func TestAnalyzePackageCoverage_DI_LoadFailureWarnsSanitizedCauseNotDegraded(t *testing.T) {
+	tests := []struct {
+		name        string
+		mutate      func(*contractCoverageDeps)
+		rawErr      error
+		wantWarning string
+	}{
+		{
+			name: "analyze load failure sanitizes cause",
+			mutate: func(d *contractCoverageDeps) {
+				d.loadAndAnalyze = func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
+					return nil, fmt.Errorf("load /tmp/secret-build/cache/pkg.go: failed\nstack trace line 2")
+				}
+			},
+			wantWarning: "warning: package example.com/pkg could not be analyzed: load <path>: failed, contract coverage unavailable\n",
+		},
+		{
+			name: "test package load failure sanitizes cause",
+			mutate: func(d *contractCoverageDeps) {
+				d.loadTestPkg = func(_ string) (*packages.Package, error) {
+					return nil, fmt.Errorf("boom\x1b[31m /var/folders/x/y.go\nsecond line")
+				}
+			},
+			wantWarning: "warning: test package example.com/pkg could not be loaded: boom <path>, contract coverage unavailable\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps := successDeps()
+			tt.mutate(&deps)
+			var stderr bytes.Buffer
+			reports, degradedPkg, detail := analyzePackageCoverage(
+				"example.com/pkg", ".", config.DefaultConfig(), &stderr, deps,
+			)
+			if reports != nil {
+				t.Errorf("expected nil reports on load failure, got %d", len(reports))
+			}
+			if degradedPkg != "" {
+				t.Errorf("load failure must not mark the package degraded, got %q", degradedPkg)
+			}
+			if detail != (taxonomy.SSADegradedPackage{}) {
+				t.Errorf("load failure must not produce a degraded detail, got %+v", detail)
+			}
+			if stderr.String() != tt.wantWarning {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tt.wantWarning)
+			}
+		})
+	}
+	// Nil stderr must not panic on the warning path.
+	deps := successDeps()
+	deps.loadTestPkg = func(_ string) (*packages.Package, error) {
+		return nil, fmt.Errorf("boom")
+	}
+	analyzePackageCoverage("example.com/pkg", ".", config.DefaultConfig(), nil, deps)
 }
 
 // TestDegradedDetail_Table pins the degradedDetail contract: the entry
@@ -701,6 +774,42 @@ func TestBuildCoverageMap_SSADegradation(t *testing.T) {
 	if degradedDetails[0].Package != degradedPkgs[0] {
 		t.Errorf("details not index-aligned: details[0].Package = %q, degradedPkgs[0] = %q",
 			degradedDetails[0].Package, degradedPkgs[0])
+	}
+}
+
+// TestBuildCoverageMap_MultiPackageDegradedOrder pins the pkgPaths loop
+// order of the dual-field contract (spec 041, R4): with the first package
+// healthy and the second degraded, the degraded list and the details
+// slice both carry the second package, index-aligned, in loop order —
+// the order T019's Options threading preserves end to end.
+func TestBuildCoverageMap_MultiPackageDegradedOrder(t *testing.T) {
+	deps := successDeps()
+	calls := 0
+	deps.assess = func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
+		calls++
+		if calls == 2 {
+			// Second package in pkgPaths order degrades.
+			return nil, &taxonomy.PackageSummary{
+				TotalTests:         1,
+				SSADegraded:        true,
+				SSADegradedDetails: []taxonomy.SSADegradedPackage{{Cause: "ssa build failed: unsupported Go version"}},
+			}, nil
+		}
+		return nil, &taxonomy.PackageSummary{TotalTests: 1}, nil
+	}
+	var stderr bytes.Buffer
+	_, degradedPkgs, degradedDetails := buildCoverageMap(
+		[]string{"example.com/first", "example.com/second"}, ".", config.DefaultConfig(), &stderr, deps,
+	)
+	if len(degradedPkgs) != 1 || degradedPkgs[0] != "example.com/second" {
+		t.Errorf("degradedPkgs = %v, want [example.com/second] (loop order: first healthy, second degraded)", degradedPkgs)
+	}
+	wantDetail := taxonomy.SSADegradedPackage{Package: "example.com/second", Cause: "ssa build failed: unsupported Go version"}
+	if len(degradedDetails) != 1 || degradedDetails[0] != wantDetail {
+		t.Errorf("degradedDetails = %+v, want [%+v]", degradedDetails, wantDetail)
+	}
+	if degradedDetails[0].Package != degradedPkgs[0] {
+		t.Errorf("details not index-aligned: %q vs %q", degradedDetails[0].Package, degradedPkgs[0])
 	}
 }
 

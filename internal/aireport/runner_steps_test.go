@@ -19,6 +19,8 @@ import (
 	"github.com/unbound-force/gaze/v2/internal/adapter"
 	"github.com/unbound-force/gaze/v2/internal/analysis"
 	"github.com/unbound-force/gaze/v2/internal/config"
+	"github.com/unbound-force/gaze/v2/internal/crap"
+	"github.com/unbound-force/gaze/v2/internal/provider/goprovider"
 	"github.com/unbound-force/gaze/v2/internal/quality"
 	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
@@ -100,6 +102,136 @@ func TestRunCRAPStep_WithCoverProfile(t *testing.T) {
 	}
 	if res.JSON == nil {
 		t.Error("expected non-nil JSON from runCRAPStep with pre-generated profile")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// buildCRAPStepOptions tests (spec 041, T019)
+// ---------------------------------------------------------------------------
+
+// fakeDetailerCC is a crap.ContractCoverageProvider test fake that also
+// implements goprovider.DegradedDetailer, letting buildCRAPStepOptions
+// tests pin the prebuild wiring without running the quality pipeline.
+type fakeDetailerCC struct {
+	buildCalls   int
+	degradedPkgs []string
+	details      []taxonomy.SSADegradedPackage
+}
+
+func (f *fakeDetailerCC) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
+	f.buildCalls++
+	return nil, f.degradedPkgs, nil
+}
+
+func (f *fakeDetailerCC) DegradedDetails() []taxonomy.SSADegradedPackage {
+	return f.details
+}
+
+// fakePlainCC implements only crap.ContractCoverageProvider — the
+// passthrough shape whose Build must NOT be called during option
+// assembly.
+type fakePlainCC struct {
+	buildCalls int
+}
+
+func (f *fakePlainCC) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
+	f.buildCalls++
+	return nil, nil, nil
+}
+
+// Compile-time interface checks for the fakes.
+var (
+	_ crap.ContractCoverageProvider = (*fakeDetailerCC)(nil)
+	_ goprovider.DegradedDetailer   = (*fakeDetailerCC)(nil)
+)
+
+// TestBuildCRAPStepOptions_PrebuiltDegradedDetails pins the T019 wiring in
+// the report pipeline: the supplied provider is prebuilt exactly once, its
+// stashed SSA-degradation details land on opts.SSADegradedDetails, and
+// Analyze receives the replay provider. Also pins the unchanged base
+// option fields carried over from the pre-extraction inline assembly.
+func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
+	wantDetails := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/a", Cause: "ssa build failed: unsupported Go version"},
+		{Package: "example.com/b", Cause: "cannot import \"C\""},
+	}
+	provider := &fakeDetailerCC{
+		degradedPkgs: []string{"example.com/a", "example.com/b"},
+		details:      wantDetails,
+	}
+
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "cover.out", io.Discard, provider, true)
+
+	if len(opts.SSADegradedDetails) != len(wantDetails) {
+		t.Fatalf("opts.SSADegradedDetails = %+v, want %+v", opts.SSADegradedDetails, wantDetails)
+	}
+	for i, want := range wantDetails {
+		if opts.SSADegradedDetails[i] != want {
+			t.Errorf("opts.SSADegradedDetails[%d] = %+v, want %+v", i, opts.SSADegradedDetails[i], want)
+		}
+	}
+	if provider.buildCalls != 1 {
+		t.Errorf("provider Build calls = %d, want exactly 1 (prebuild; Analyze consumes the replay)", provider.buildCalls)
+	}
+	if _, ok := opts.ContractCoverageProvider.(*goprovider.PrebuiltContractCoverageProvider); !ok {
+		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.PrebuiltContractCoverageProvider", opts.ContractCoverageProvider)
+	}
+	if opts.CoverProfile != "cover.out" {
+		t.Errorf("opts.CoverProfile = %q, want cover.out", opts.CoverProfile)
+	}
+	if opts.ComplexityProvider == nil || opts.LineCoverageProvider == nil {
+		t.Error("expected non-nil complexity and line-coverage providers")
+	}
+}
+
+// TestBuildCRAPStepOptions_HealthyProviderNilDetails pins the healthy half
+// of the wiring: a provider whose Build stashes no details leaves
+// opts.SSADegradedDetails nil.
+func TestBuildCRAPStepOptions_HealthyProviderNilDetails(t *testing.T) {
+	provider := &fakeDetailerCC{}
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, false)
+	if opts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil on healthy build", opts.SSADegradedDetails)
+	}
+	if provider.buildCalls != 1 {
+		t.Errorf("provider Build calls = %d, want 1", provider.buildCalls)
+	}
+	if _, ok := opts.ContractCoverageProvider.(*goprovider.PrebuiltContractCoverageProvider); !ok {
+		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.PrebuiltContractCoverageProvider", opts.ContractCoverageProvider)
+	}
+	if opts.CoverProfile != "" {
+		t.Errorf("opts.CoverProfile = %q, want empty", opts.CoverProfile)
+	}
+}
+
+// TestBuildCRAPStepOptions_NilProviderPassthrough pins the nil-provider
+// path: no provider is installed and no details are set, matching the
+// pre-T019 behavior for line-coverage-only CRAP reports.
+func TestBuildCRAPStepOptions_NilProviderPassthrough(t *testing.T) {
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, nil, true)
+	if opts.ContractCoverageProvider != nil {
+		t.Errorf("opts.ContractCoverageProvider = %T, want nil", opts.ContractCoverageProvider)
+	}
+	if opts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil", opts.SSADegradedDetails)
+	}
+}
+
+// TestBuildCRAPStepOptions_NonDetailerProviderPassthrough pins the
+// passthrough shape: providers that do not implement DegradedDetailer
+// are installed unchanged with nil details and their Build is not called
+// during option assembly.
+func TestBuildCRAPStepOptions_NonDetailerProviderPassthrough(t *testing.T) {
+	provider := &fakePlainCC{}
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, true)
+	if same, ok := opts.ContractCoverageProvider.(*fakePlainCC); !ok || same != provider {
+		t.Errorf("opts.ContractCoverageProvider = %T, want the original provider passed through", opts.ContractCoverageProvider)
+	}
+	if opts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil for non-detailer passthrough", opts.SSADegradedDetails)
+	}
+	if provider.buildCalls != 0 {
+		t.Errorf("provider Build calls = %d, want 0 (passthrough must not call Build)", provider.buildCalls)
 	}
 }
 
