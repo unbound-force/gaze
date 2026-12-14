@@ -571,6 +571,53 @@ func isGeneratedFile(path string) bool {
 	return false
 }
 
+// unknownDegradedCause is the synthesized cause for a degraded package
+// whose cause was never captured — a ContractCoverageProvider
+// implementing only the base interface reports degraded package names
+// without cause-bearing details. It mirrors goprovider's
+// unknownDegradedCause and quality's sanitize fallback
+// (contracts/cause-format.md rule 5): the cause segment is always
+// present, at least "unknown".
+const unknownDegradedCause = "unknown"
+
+// alignDegradedDetails returns the cause-bearing companion of
+// ssaDegradedPkgs, derived from details and index-aligned to the
+// packages list (specs/041-ssa-go127-degradation/data-model.md §6):
+// the result carries the same package at position i and the same
+// cardinality as ssaDegradedPkgs.
+//
+// The packages list is the alignment authority — the deterministic
+// repair rules for every input shape:
+//
+//   - details[i] is copied verbatim, cause included. Causes were
+//     sanitized once at capture (T017/T018) and are never re-sanitized
+//     here (single-sanitization rule, contracts/cause-format.md).
+//   - details entries past len(ssaDegradedPkgs) (malformed input:
+//     details longer than packages) are dropped, truncating details to
+//     the packages length.
+//   - packages without a details entry (details shorter than packages,
+//     or empty — a provider implementing only the base
+//     ContractCoverageProvider interface) get a synthesized entry
+//     carrying the package name and Cause unknownDegradedCause, so the
+//     dual-field contract never breaks.
+//
+// The result is nil when ssaDegradedPkgs is empty: a healthy run never
+// reports degraded details, regardless of what details carries.
+func alignDegradedDetails(ssaDegradedPkgs []string, details []taxonomy.SSADegradedPackage) []taxonomy.SSADegradedPackage {
+	if len(ssaDegradedPkgs) == 0 {
+		return nil
+	}
+	aligned := make([]taxonomy.SSADegradedPackage, len(ssaDegradedPkgs))
+	for i, pkg := range ssaDegradedPkgs {
+		if i < len(details) {
+			aligned[i] = details[i]
+			continue
+		}
+		aligned[i] = taxonomy.SSADegradedPackage{Package: pkg, Cause: unknownDegradedCause}
+	}
+	return aligned
+}
+
 // buildSummary computes aggregate statistics from the scores.
 func buildSummary(scores []Score, opts Options, ssaDegradedPkgs []string) Summary {
 	if len(scores) == 0 {
@@ -694,6 +741,7 @@ func buildSummary(scores []Score, opts Options, ssaDegradedPkgs []string) Summar
 
 	if len(ssaDegradedPkgs) > 0 {
 		summary.SSADegradedPackages = ssaDegradedPkgs
+		summary.SSADegradedDetails = alignDegradedDetails(ssaDegradedPkgs, opts.SSADegradedDetails)
 	}
 
 	if hasGazeCRAP {
