@@ -289,3 +289,64 @@ func TestSanitizeCause_ScrubsNonModuleAbsolutePaths(t *testing.T) {
 		})
 	}
 }
+
+// TestSanitizeCause_T016Boundaries pins the relativization and scrubbing
+// boundaries the T014 tables exercise only implicitly: start-anchored path
+// tokens, the exact-moduleDir token, the moduleDir segment boundary (a
+// same-prefix path outside moduleDir is scrubbed, never relativized), the
+// empty-moduleDir guard inside the token rewriter, trailing-separator
+// normalization of moduleDir, and consecutive path tokens.
+func TestSanitizeCause_T016Boundaries(t *testing.T) {
+	tests := []struct {
+		name      string
+		cause     string
+		moduleDir string
+		want      string
+	}{
+		{
+			name:      "cause starting with a module path relativizes",
+			cause:     "/srv/mod/cmd/x/main.go: bad import",
+			moduleDir: "/srv/mod",
+			want:      "./cmd/x/main.go: bad import",
+		},
+		{
+			name:      "bare moduleDir mention becomes dot",
+			cause:     "error in /srv/mod",
+			moduleDir: "/srv/mod",
+			want:      "error in .",
+		},
+		{
+			name:      "same-prefix path outside moduleDir scrubbed, not relativized",
+			cause:     "cannot parse /srv/modular/thing.go: bad syntax",
+			moduleDir: "/srv/mod",
+			want:      "cannot parse <path>: bad syntax",
+		},
+		{
+			name:      "empty moduleDir still scrubs absolute paths",
+			cause:     "cannot read /home/runner/app.conf: permission denied",
+			moduleDir: "",
+			want:      "cannot read <path>: permission denied",
+		},
+		{
+			name:      "moduleDir with trailing slash relativizes like the bare form",
+			cause:     "cannot parse /srv/mod/internal/foo/bar.go:12:5: unexpected token",
+			moduleDir: "/srv/mod/",
+			want:      "cannot parse ./internal/foo/bar.go:12:5: unexpected token",
+		},
+		{
+			name:      "consecutive absolute paths each scrubbed",
+			cause:     "cannot stat /tmp/a /tmp/b: no such file",
+			moduleDir: "/srv/mod",
+			want:      "cannot stat <path> <path>: no such file",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sanitizeCause(tt.cause, tt.moduleDir)
+			if got != tt.want {
+				t.Errorf("sanitizeCause(%q, %q) = %q, want %q", tt.cause, tt.moduleDir, got, tt.want)
+			}
+		})
+	}
+}
