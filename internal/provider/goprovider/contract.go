@@ -33,6 +33,16 @@ type GoContractCoverageProvider struct {
 	// callback. When non-nil, it is passed through to the quality
 	// pipeline for unmapped assertion fallback.
 	AIMapperFunc quality.AIMapperFunc
+
+	// SSADegradedDetails is the cause-bearing, index-aligned companion
+	// of the degraded package list Build returns: entry i pairs the
+	// package at returned position i with the one-line sanitized cause
+	// quality.Assess captured at degradation. The
+	// crap.ContractCoverageProvider interface cannot carry the details,
+	// so Build records them here as the handoff for the
+	// crap.Options.SSADegradedDetails path (spec 041, R4). Populated by
+	// the most recent Build call; nil when no package degraded.
+	SSADegradedDetails []taxonomy.SSADegradedPackage
 }
 
 // Ensure GoContractCoverageProvider satisfies
@@ -63,6 +73,11 @@ func NewContractCoverageProvider(
 //
 // The returned error is always nil because the pipeline handles
 // errors internally via best-effort semantics.
+//
+// Build also records the cause-bearing degraded details on
+// SSADegradedDetails: the interface signature cannot carry them, so
+// that field is the handoff for the crap.Options.SSADegradedDetails
+// path (spec 041, R4).
 func (p *GoContractCoverageProvider) Build(
 	patterns []string,
 	rootDir string,
@@ -72,9 +87,11 @@ func (p *GoContractCoverageProvider) Build(
 		stderr = io.Discard
 	}
 
-	ccFunc, degradedPkgs := BuildContractCoverageFunc(
+	ccFunc, degradedPkgs, degradedDetails := BuildContractCoverageFunc(
 		patterns, rootDir, stderr, p.AIMapperFunc,
 	)
+
+	p.SSADegradedDetails = degradedDetails
 
 	return ccFunc, degradedPkgs, nil
 }
@@ -87,7 +104,7 @@ type buildContractCoverageFuncDeps struct {
 	resolvePackagePaths func([]string, string, io.Writer) ([]string, error)
 	loadConfig          func(string, io.Writer) *config.GazeConfig
 	buildEffectsSetFn   func([]string, func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool
-	buildCoverageMapFn  func([]string, string, *config.GazeConfig, io.Writer, ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string)
+	buildCoverageMapFn  func([]string, string, *config.GazeConfig, io.Writer, ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage)
 }
 
 // BuildContractCoverageFunc runs the quality pipeline across the
@@ -98,7 +115,11 @@ type buildContractCoverageFuncDeps struct {
 // could be collected.
 //
 // The returned degradedPkgs list contains package paths where SSA
-// construction failed during quality analysis.
+// construction failed during quality analysis. The returned
+// degradedDetails slice is its cause-bearing, index-aligned companion
+// (spec 041, R4): entry i pairs degradedPkgs[i] with the one-line
+// sanitized cause quality.Assess captured at degradation; it is empty
+// when no package degraded.
 //
 // The optional aiMapperFn parameter enables AI-assisted assertion
 // mapping when non-nil. It is propagated to each per-package
@@ -108,7 +129,7 @@ func BuildContractCoverageFunc(
 	moduleDir string,
 	stderr io.Writer,
 	aiMapperFn ...quality.AIMapperFunc,
-) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string) {
+) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage) {
 	return buildContractCoverageFuncImpl(patterns, moduleDir, stderr, buildContractCoverageFuncDeps{}, aiMapperFn...)
 }
 
@@ -121,7 +142,7 @@ func buildContractCoverageFuncImpl(
 	stderr io.Writer,
 	deps buildContractCoverageFuncDeps,
 	aiMapperFn ...quality.AIMapperFunc,
-) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string) {
+) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage) {
 	resolvePaths := deps.resolvePackagePaths
 	if resolvePaths == nil {
 		resolvePaths = loader.ResolvePackagePaths
@@ -142,11 +163,11 @@ func buildContractCoverageFuncImpl(
 	pkgPaths, err := resolvePaths(patterns, moduleDir, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "quality pipeline: failed to resolve packages: %v\n", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if len(pkgPaths) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// Load config once for all packages.
@@ -162,10 +183,10 @@ func buildContractCoverageFuncImpl(
 	ccDeps := contractCoverageDeps{
 		aiMapperFn: firstAIMapper(aiMapperFn),
 	}
-	coverageMap, degradedPkgs := buildCovMap(pkgPaths, moduleDir, gazeConfig, stderr, ccDeps)
+	coverageMap, degradedPkgs, degradedDetails := buildCovMap(pkgPaths, moduleDir, gazeConfig, stderr, ccDeps)
 
 	if len(coverageMap) == 0 && len(effectsSet) == 0 {
-		return nil, degradedPkgs
+		return nil, degradedPkgs, degradedDetails
 	}
 
 	_, _ = fmt.Fprintf(stderr, "quality pipeline complete: %d functions with coverage\n", len(coverageMap))
@@ -185,7 +206,7 @@ func buildContractCoverageFuncImpl(
 			return crap.ContractCoverageInfo{Reason: "no_test_coverage"}, false
 		}
 		return crap.ContractCoverageInfo{Reason: "no_effects_detected"}, false
-	}, degradedPkgs
+	}, degradedPkgs, degradedDetails
 }
 
 // buildEffectsSet runs side effect analysis on each package path and
@@ -252,8 +273,10 @@ func computeCoverageReason(report taxonomy.QualityReport) crap.ContractCoverageI
 }
 
 // buildCoverageMap runs the quality pipeline on each package path and
-// returns a coverage map and list of SSA-degraded package paths. The
-// map keys are "shortPkg:qualifiedName" and values are
+// returns a coverage map, a list of SSA-degraded package paths, and
+// the cause-bearing degraded details index-aligned with that list
+// (entry i pairs degradedPkgs[i] with its sanitized cause; spec 041,
+// R4). The map keys are "shortPkg:qualifiedName" and values are
 // ContractCoverageInfo computed via computeCoverageReason. When
 // multiple reports exist for the same function, the entry with the
 // higher Percentage wins. Reports with empty TargetFunction.Function
@@ -264,18 +287,20 @@ func buildCoverageMap(
 	gazeConfig *config.GazeConfig,
 	stderr io.Writer,
 	deps ...contractCoverageDeps,
-) (map[string]crap.ContractCoverageInfo, []string) {
+) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
 	coverageMap := make(map[string]crap.ContractCoverageInfo)
 	var degradedPkgs []string
+	var degradedDetails []taxonomy.SSADegradedPackage
 
 	for _, pkgPath := range pkgPaths {
 		var ccDeps contractCoverageDeps
 		if len(deps) > 0 {
 			ccDeps = deps[0]
 		}
-		reports, degradedPkg := analyzePackageCoverage(pkgPath, moduleDir, gazeConfig, stderr, ccDeps)
+		reports, degradedPkg, detail := analyzePackageCoverage(pkgPath, moduleDir, gazeConfig, stderr, ccDeps)
 		if degradedPkg != "" {
 			degradedPkgs = append(degradedPkgs, degradedPkg)
+			degradedDetails = append(degradedDetails, detail)
 		}
 		for _, report := range reports {
 			if report.TargetFunction.Function == "" {
@@ -290,7 +315,7 @@ func buildCoverageMap(
 			}
 		}
 	}
-	return coverageMap, degradedPkgs
+	return coverageMap, degradedPkgs, degradedDetails
 }
 
 // contractCoverageDeps holds injectable dependencies for
@@ -307,7 +332,10 @@ type contractCoverageDeps struct {
 // analyzePackageCoverage runs the 4-step quality pipeline on a single
 // package (analysis -> classify -> test-load -> quality assess) and
 // returns the quality reports. The second return value is the degraded
-// package path (empty if SSA succeeded). Returns nil if any step fails.
+// package path (empty if SSA succeeded); the third is the
+// cause-bearing degraded entry (zero value when the package is not
+// degraded), index-aligned with the second by construction (spec 041,
+// R4). Returns nil reports if any step fails.
 //
 // The optional deps parameter enables dependency injection for
 // testing. When omitted (or when individual fields are nil),
@@ -318,7 +346,7 @@ func analyzePackageCoverage(
 	gazeConfig *config.GazeConfig,
 	stderr io.Writer,
 	deps ...contractCoverageDeps,
-) ([]taxonomy.QualityReport, string) {
+) ([]taxonomy.QualityReport, string, taxonomy.SSADegradedPackage) {
 	// Resolve deps with nil-means-default pattern.
 	var d contractCoverageDeps
 	if len(deps) > 0 {
@@ -344,22 +372,22 @@ func analyzePackageCoverage(
 	// Step 1: Analyze (Spec 001).
 	results, err := d.loadAndAnalyze(pkgPath, analysisOpts)
 	if err != nil {
-		return nil, ""
+		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 	if len(results) == 0 {
-		return nil, ""
+		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 
 	// Step 2: Classify (Spec 002).
 	classified := d.classifyResults(results, pkgPath, moduleDir, gazeConfig)
 	if classified == nil {
-		return nil, ""
+		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 
 	// Step 3: Load test package.
 	testPkg, err := d.loadTestPkg(pkgPath)
 	if err != nil {
-		return nil, ""
+		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 
 	// Step 4: Assess quality (Spec 003).
@@ -374,13 +402,39 @@ func analyzePackageCoverage(
 	}
 	reports, summary, err := d.assess(classified, testPkg, qualOpts)
 	if err != nil {
-		return nil, ""
+		return nil, "", taxonomy.SSADegradedPackage{}
 	}
 	if summary != nil && summary.SSADegraded {
-		_, _ = fmt.Fprintf(stderr, "warning: SSA degraded for %s, contract coverage unavailable\n", pkgPath)
-		return reports, pkgPath
+		// The cause was captured and sanitized by quality.Assess (T017);
+		// read — do not re-sanitize — the first entry per R4.
+		detail := degradedDetail(pkgPath, summary)
+		_, _ = fmt.Fprintf(stderr, "warning: SSA degraded for %s: %s, contract coverage unavailable\n", pkgPath, detail.Cause)
+		return reports, pkgPath, detail
 	}
-	return reports, ""
+	return reports, "", taxonomy.SSADegradedPackage{}
+}
+
+// unknownDegradedCause is the fallback cause when a degraded summary
+// carries no sanitized cause. It mirrors quality.SanitizeCause's
+// rule-5 fallback (contracts/cause-format.md): the cause segment is
+// always present, at least "unknown".
+const unknownDegradedCause = "unknown"
+
+// degradedDetail builds the index-aligned degraded entry for pkgPath
+// from the cause quality.Assess captured and sanitized at degradation
+// (T017): the entry's Package is always pkgPath — the same string
+// appended to the degraded package list — and its Cause comes from
+// summary.SSADegradedDetails[0]. The cause is already sanitized at
+// capture and is not re-sanitized here (single sanitization per
+// contracts/cause-format.md); a degraded summary carrying no cause
+// falls back to unknownDegradedCause so the entry and its warning
+// stay non-empty by contract. summary MUST be non-nil.
+func degradedDetail(pkgPath string, summary *taxonomy.PackageSummary) taxonomy.SSADegradedPackage {
+	cause := unknownDegradedCause
+	if len(summary.SSADegradedDetails) > 0 && summary.SSADegradedDetails[0].Cause != "" {
+		cause = summary.SSADegradedDetails[0].Cause
+	}
+	return taxonomy.SSADegradedPackage{Package: pkgPath, Cause: cause}
 }
 
 // classifyResults runs classification on analysis results for a single
