@@ -667,6 +667,40 @@ func TestAlignDegradedDetails_EmptyPackagesReturnsNil(t *testing.T) {
 	}
 }
 
+// TestAlignDegradedDetails_PackageFromAuthorityOnMismatch pins the
+// packages-as-authority rule against divergent same-length input:
+// details whose Package disagrees with ssaDegradedPkgs must not pass
+// the mismatched package through — the result carries the authority
+// list's package at position i alongside the details' cause, so every
+// renderer's "<package>: <cause>" composition stays index-aligned
+// with the JSON the dual fields carry (data-model.md §6).
+func TestAlignDegradedDetails_PackageFromAuthorityOnMismatch(t *testing.T) {
+	pkgs := []string{
+		"example.com/proj/internal/foo",
+		"example.com/proj/internal/bar",
+	}
+	details := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/other/internal/wrong", Cause: "cause for foo"},
+		{Package: "example.com/other/internal/alsowrong", Cause: "cause for bar"},
+	}
+
+	got := alignDegradedDetails(pkgs, details)
+
+	if len(got) != len(pkgs) {
+		t.Fatalf("alignDegradedDetails cardinality = %d, want %d", len(got), len(pkgs))
+	}
+	for i := range pkgs {
+		if got[i].Package != pkgs[i] {
+			t.Errorf("aligned[%d].Package = %q, want packages[%d] = %q (packages list is the authority)",
+				i, got[i].Package, i, pkgs[i])
+		}
+		if got[i].Cause != details[i].Cause {
+			t.Errorf("aligned[%d].Cause = %q, want details[%d].Cause = %q (cause kept verbatim)",
+				i, got[i].Cause, i, details[i].Cause)
+		}
+	}
+}
+
 // TestBuildSummary_SSADegradedDetailsTailSynthesizedWhenShort pins the
 // mirror of the truncation rule: details shorter than packages keep the
 // prefix verbatim and synthesize the tail with Cause "unknown" — the same
