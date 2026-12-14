@@ -54,6 +54,15 @@ type crapHTMLSummary struct {
 	WorstGazeCRAP       []crapHTMLScore
 	RecommendedActions  []crapHTMLAction
 
+	// SSAAllDegraded is the run-level all-degraded flag (spec 041,
+	// FR-009): true when every analyzable package in the run is
+	// SSA-degraded. The template renders the header-level
+	// tooling-limitation banner from it, above the summary section and
+	// distinct from the per-package SSADegradedEntries list below. It
+	// is false on partial, healthy, and external-analyzer runs
+	// (FR-010), which render no banner and keep byte-identical HTML.
+	SSAAllDegraded bool
+
 	// SSADegradedEntries are the composed degraded-packages list rows:
 	// "<package>: <cause>" per entry, or the package name alone when the
 	// cause is absent, misaligned, or empty. Plain strings, never
@@ -207,6 +216,7 @@ func buildCRAPHTMLSummary(summary Summary) crapHTMLSummary {
 		AvgContractCoverage: optionalFloatValue(summary.AvgContractCoverage),
 		WorstCRAP:           buildCRAPHTMLScores(summary.WorstCRAP),
 		WorstGazeCRAP:       buildCRAPHTMLScores(summary.WorstGazeCRAP),
+		SSAAllDegraded:      summary.SSAAllDegraded,
 		SSADegradedEntries:  degradedHTMLEntries(summary.SSADegradedPackages, summary.SSADegradedDetails),
 	}
 
