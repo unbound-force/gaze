@@ -130,9 +130,10 @@ jobs:
     secrets:
       opencode-config: ${{ secrets.OPENCODE_CONFIG_CONTENT }}
 
-  # Chore PRs (learnings, toolkit rollouts) skip MegaLinter, and with it
-  # gitleaks: scan their commits for secrets here instead. Code PRs keep
-  # MegaLinter's scan. The job name is kept so its check name is stable.
+  # Chore PRs (learnings, toolkit rollouts) skip MegaLinter and its
+  # secret scan (betterleaks): this job scans their commits for secrets
+  # instead. Code PRs keep MegaLinter's scan. The job name is kept so
+  # its check name is stable.
   gitleaks:
     name: Gitleaks (learnings-only)
     needs: scope

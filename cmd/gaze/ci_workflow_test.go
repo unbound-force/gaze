@@ -303,10 +303,10 @@ func TestCIWorkflow_CIOKTruthTable(t *testing.T) {
 	}
 }
 
-// Chore PRs skip MegaLinter and with it gitleaks, so the gitleaks job
-// scans their commits instead: it runs only when scope says the PR is a
-// chore, verifies the pinned download checksum, scans base..head, and
-// is aggregated by ci-ok so a found secret fails CI OK.
+// Chore PRs skip MegaLinter and its secret scan (betterleaks), so the
+// gitleaks job scans their commits instead: it runs only when scope
+// says the PR is a chore, verifies the pinned download checksum, scans
+// base..head, and is aggregated by ci-ok so a found secret fails CI OK.
 func TestCIWorkflow_GitleaksScansChorePRs(t *testing.T) {
 	wf := loadCIWorkflow(t, "test.yml")
 	job, ok := wf.Jobs["gitleaks"]
