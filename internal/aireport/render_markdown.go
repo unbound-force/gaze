@@ -546,12 +546,46 @@ func gapOwnerName(t *taxonomy.QualityReport, i int) string {
 }
 
 // writeSSACallout writes the SSA degradation callout when applicable.
+// Each degraded package renders as "<package>: <cause>"
+// (specs/041-ssa-go127-degradation/contracts/cause-format.md, FR-005);
+// a cause-less entry — details absent, misaligned with the packages
+// list, or empty — falls back to the package name alone, never a
+// dangling ": ".
 func writeSSACallout(b *strings.Builder, s taxonomy.PackageSummary) {
 	if !s.SSADegraded {
 		return
 	}
-	packages := sanitizeProse(boundedFirstLine(strings.Join(s.SSADegradedPackages, ", ")))
-	fmt.Fprintf(b, "> ⚠️ SSA analysis degraded for %d package(s): %s\n\n", len(s.SSADegradedPackages), packages)
+	entries := make([]string, len(s.SSADegradedPackages))
+	for i, pkg := range s.SSADegradedPackages {
+		entries[i] = ssaCalloutEntry(pkg, s.SSADegradedDetails, i)
+	}
+	// sanitizeHeaderValue, not sanitizeProse: this callout is a
+	// blockquote row, where a degradation cause must not be able to
+	// open a code span, so backticks are escaped along with the
+	// markup the prose convention already covers — headerEscaper is
+	// this file's existing escaper for that set (spec 041 review
+	// advisory #1: escape backticks on list/blockquote rows).
+	// boundedFirstLine is deliberately not applied: the upstream
+	// sanitizer caps each cause at one line of 200 runes
+	// (contracts/cause-format.md), and a max-length cause must
+	// render whole on the callout line; headerEscaper still
+	// flattens \r, \n, and \r\n to spaces, so hostile line breaks
+	// cannot split the callout.
+	body := sanitizeHeaderValue(strings.Join(entries, ", "))
+	fmt.Fprintf(b, "> ⚠️ SSA analysis degraded for %d package(s): %s\n\n", len(s.SSADegradedPackages), body)
+}
+
+// ssaCalloutEntry pairs one degraded package with its degradation
+// cause as "<package>: <cause>". The cause is read from details[i]
+// — the lists are index-aligned by contract — and an absent,
+// misaligned, or empty cause falls back to the package name
+// alone, never a dangling ": " (spec 041 T022, mirroring the text
+// report's writeSSADiagnostics).
+func ssaCalloutEntry(pkg string, details []taxonomy.SSADegradedPackage, i int) string {
+	if i >= len(details) || details[i].Cause == "" {
+		return pkg
+	}
+	return pkg + ": " + details[i].Cause
 }
 
 // writeClassificationSection writes the classification summary section.
