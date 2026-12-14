@@ -5755,6 +5755,7 @@ type fakeDegradedDetailer struct {
 	buildCalls   int
 	degradedPkgs []string
 	details      []taxonomy.SSADegradedPackage
+	allDegraded  bool
 }
 
 func (f *fakeDegradedDetailer) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
@@ -5766,6 +5767,10 @@ func (f *fakeDegradedDetailer) DegradedDetails() []taxonomy.SSADegradedPackage {
 	return f.details
 }
 
+func (f *fakeDegradedDetailer) AllDegraded() bool {
+	return f.allDegraded
+}
+
 // Compile-time interface checks for the fake.
 var (
 	_ crap.ContractCoverageProvider = (*fakeDegradedDetailer)(nil)
@@ -5774,7 +5779,8 @@ var (
 
 // TestRunCrap_ThreadsSSADegradedDetailsIntoOptions pins the T019 consumer
 // wiring: an injected provider's stashed SSA-degradation details land on
-// opts.SSADegradedDetails before crap.Analyze is called, the original
+// opts.SSADegradedDetails and its all-degraded derivation lands on
+// opts.SSAAllDegraded (T025) before crap.Analyze is called, the original
 // provider's Build runs exactly once (prebuild), and Analyze receives the
 // replay provider.
 func TestRunCrap_ThreadsSSADegradedDetailsIntoOptions(t *testing.T) {
@@ -5785,6 +5791,7 @@ func TestRunCrap_ThreadsSSADegradedDetailsIntoOptions(t *testing.T) {
 	provider := &fakeDegradedDetailer{
 		degradedPkgs: []string{"example.com/a", "example.com/b"},
 		details:      wantDetails,
+		allDegraded:  true,
 	}
 	var capturedOpts crap.Options
 	var stdout, stderr bytes.Buffer
@@ -5815,6 +5822,9 @@ func TestRunCrap_ThreadsSSADegradedDetailsIntoOptions(t *testing.T) {
 	if provider.buildCalls != 1 {
 		t.Errorf("provider Build calls = %d, want exactly 1 (prebuild; Analyze consumes the replay)", provider.buildCalls)
 	}
+	if !capturedOpts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = false, want true (the flag the provider stashed)")
+	}
 	if _, ok := capturedOpts.ContractCoverageProvider.(*goprovider.PrebuiltContractCoverageProvider); !ok {
 		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.PrebuiltContractCoverageProvider (replay)", capturedOpts.ContractCoverageProvider)
 	}
@@ -5822,7 +5832,7 @@ func TestRunCrap_ThreadsSSADegradedDetailsIntoOptions(t *testing.T) {
 
 // TestRunCrap_HealthyProviderNilDetails pins the healthy half of the T019
 // wiring: a provider whose Build stashes no details leaves
-// opts.SSADegradedDetails nil.
+// opts.SSADegradedDetails nil and opts.SSAAllDegraded false.
 func TestRunCrap_HealthyProviderNilDetails(t *testing.T) {
 	provider := &fakeDegradedDetailer{}
 	var capturedOpts crap.Options
@@ -5845,6 +5855,9 @@ func TestRunCrap_HealthyProviderNilDetails(t *testing.T) {
 	}
 	if capturedOpts.SSADegradedDetails != nil {
 		t.Errorf("opts.SSADegradedDetails = %+v, want nil on healthy build", capturedOpts.SSADegradedDetails)
+	}
+	if capturedOpts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false on healthy build")
 	}
 	if provider.buildCalls != 1 {
 		t.Errorf("provider Build calls = %d, want 1", provider.buildCalls)
@@ -5876,6 +5889,9 @@ func TestRunCrap_StubAnalyzeSkipsProviderPrebuild(t *testing.T) {
 	}
 	if capturedOpts.SSADegradedDetails != nil {
 		t.Errorf("opts.SSADegradedDetails = %+v, want nil (prebuild skipped on stub path)", capturedOpts.SSADegradedDetails)
+	}
+	if capturedOpts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false (prebuild skipped on stub path)")
 	}
 	if _, ok := capturedOpts.ContractCoverageProvider.(*goprovider.GoContractCoverageProvider); !ok {
 		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.GoContractCoverageProvider (not prebuilt)", capturedOpts.ContractCoverageProvider)

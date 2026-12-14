@@ -742,6 +742,12 @@ func buildSummary(scores []Score, opts Options, ssaDegradedPkgs []string) Summar
 	if len(ssaDegradedPkgs) > 0 {
 		summary.SSADegradedPackages = ssaDegradedPkgs
 		summary.SSADegradedDetails = alignDegradedDetails(ssaDegradedPkgs, opts.SSADegradedDetails)
+		// Spec 041 T025: propagate the all-degraded derivation the
+		// provider computed (every attempted package degraded). Gated
+		// on a non-empty degraded list — the formula's first clause —
+		// so a miswired caller that sets Options.SSAAllDegraded
+		// without any degraded package cannot fabricate the flag.
+		summary.SSAAllDegraded = opts.SSAAllDegraded
 	}
 
 	if hasGazeCRAP {

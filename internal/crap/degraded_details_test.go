@@ -98,6 +98,11 @@ func TestAnalyze_SSADegradedDetailsFlowThrough(t *testing.T) {
 	if got.Cause != details[0].Cause {
 		t.Errorf("details[0].Cause = %q, want %q (verbatim)", got.Cause, details[0].Cause)
 	}
+	// Spec 041 T025: Options.SSAAllDegraded is unset here, so the Summary
+	// keeps the flag false even with a degraded package present.
+	if rpt.Summary.SSAAllDegraded {
+		t.Error("Summary.SSAAllDegraded = true, want false (Options flag unset)")
+	}
 }
 
 // TestAnalyze_SSADegradedDetailsSynthesizedForBaseProvider pins the
@@ -131,5 +136,11 @@ func TestAnalyze_SSADegradedDetailsSynthesizedForBaseProvider(t *testing.T) {
 		if got.Cause != "unknown" {
 			t.Errorf("details[%d].Cause = %q, want %q", i, got.Cause, "unknown")
 		}
+	}
+	// Spec 041 T025: Options.SSAAllDegraded is unset on the base-interface
+	// shape, so the Summary keeps the flag false even with degraded
+	// packages present.
+	if rpt.Summary.SSAAllDegraded {
+		t.Error("Summary.SSAAllDegraded = true, want false (Options flag unset)")
 	}
 }

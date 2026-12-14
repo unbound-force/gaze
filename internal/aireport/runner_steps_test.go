@@ -116,6 +116,7 @@ type fakeDetailerCC struct {
 	buildCalls   int
 	degradedPkgs []string
 	details      []taxonomy.SSADegradedPackage
+	allDegraded  bool
 }
 
 func (f *fakeDetailerCC) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
@@ -125,6 +126,10 @@ func (f *fakeDetailerCC) Build(_ []string, _ string) (func(pkg, function string)
 
 func (f *fakeDetailerCC) DegradedDetails() []taxonomy.SSADegradedPackage {
 	return f.details
+}
+
+func (f *fakeDetailerCC) AllDegraded() bool {
+	return f.allDegraded
 }
 
 // fakePlainCC implements only crap.ContractCoverageProvider — the
@@ -147,7 +152,8 @@ var (
 
 // TestBuildCRAPStepOptions_PrebuiltDegradedDetails pins the T019 wiring in
 // the report pipeline: the supplied provider is prebuilt exactly once, its
-// stashed SSA-degradation details land on opts.SSADegradedDetails, and
+// stashed SSA-degradation details land on opts.SSADegradedDetails and its
+// all-degraded derivation lands on opts.SSAAllDegraded (T025), and
 // Analyze receives the replay provider. Also pins the unchanged base
 // option fields carried over from the pre-extraction inline assembly.
 func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
@@ -158,9 +164,14 @@ func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
 	provider := &fakeDetailerCC{
 		degradedPkgs: []string{"example.com/a", "example.com/b"},
 		details:      wantDetails,
+		allDegraded:  true,
 	}
 
 	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "cover.out", io.Discard, provider, true)
+
+	if !opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = false, want true (the flag the provider stashed)")
+	}
 
 	if len(opts.SSADegradedDetails) != len(wantDetails) {
 		t.Fatalf("opts.SSADegradedDetails = %+v, want %+v", opts.SSADegradedDetails, wantDetails)
@@ -186,12 +197,15 @@ func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
 
 // TestBuildCRAPStepOptions_HealthyProviderNilDetails pins the healthy half
 // of the wiring: a provider whose Build stashes no details leaves
-// opts.SSADegradedDetails nil.
+// opts.SSADegradedDetails nil and opts.SSAAllDegraded false.
 func TestBuildCRAPStepOptions_HealthyProviderNilDetails(t *testing.T) {
 	provider := &fakeDetailerCC{}
 	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, false)
 	if opts.SSADegradedDetails != nil {
 		t.Errorf("opts.SSADegradedDetails = %+v, want nil on healthy build", opts.SSADegradedDetails)
+	}
+	if opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false on healthy build")
 	}
 	if provider.buildCalls != 1 {
 		t.Errorf("provider Build calls = %d, want 1", provider.buildCalls)
@@ -215,6 +229,9 @@ func TestBuildCRAPStepOptions_NilProviderPassthrough(t *testing.T) {
 	if opts.SSADegradedDetails != nil {
 		t.Errorf("opts.SSADegradedDetails = %+v, want nil", opts.SSADegradedDetails)
 	}
+	if opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false when no provider is installed")
+	}
 }
 
 // TestBuildCRAPStepOptions_NonDetailerProviderPassthrough pins the
@@ -229,6 +246,9 @@ func TestBuildCRAPStepOptions_NonDetailerProviderPassthrough(t *testing.T) {
 	}
 	if opts.SSADegradedDetails != nil {
 		t.Errorf("opts.SSADegradedDetails = %+v, want nil for non-detailer passthrough", opts.SSADegradedDetails)
+	}
+	if opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false for non-detailer passthrough")
 	}
 	if provider.buildCalls != 0 {
 		t.Errorf("provider Build calls = %d, want 0 (passthrough must not call Build)", provider.buildCalls)

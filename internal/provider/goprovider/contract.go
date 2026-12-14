@@ -43,6 +43,15 @@ type GoContractCoverageProvider struct {
 	// crap.Options.SSADegradedDetails path (spec 041, R4). Populated by
 	// the most recent Build call; nil when no package degraded.
 	SSADegradedDetails []taxonomy.SSADegradedPackage
+
+	// SSAAllDegraded records whether every package the most recent
+	// Build attempted degraded (spec 041, T025):
+	// len(degradedPkgs) > 0 && len(degradedPkgs) == len(pkgPaths).
+	// It is the handoff for crap.Options.SSAAllDegraded — the
+	// provider, not crap.Analyze, knows the attempted-package count.
+	// False when any package stayed healthy, none degraded, or
+	// package resolution failed (attempted count unknown).
+	SSAAllDegraded bool
 }
 
 // Ensure GoContractCoverageProvider satisfies
@@ -75,9 +84,10 @@ func NewContractCoverageProvider(
 // errors internally via best-effort semantics.
 //
 // Build also records the cause-bearing degraded details on
-// SSADegradedDetails: the interface signature cannot carry them, so
-// that field is the handoff for the crap.Options.SSADegradedDetails
-// path (spec 041, R4).
+// SSADegradedDetails and the all-degraded derivation on
+// SSAAllDegraded: the interface signature cannot carry them, so
+// those fields are the handoff for the crap.Options
+// SSADegradedDetails / SSAAllDegraded paths (spec 041, R4/T025).
 func (p *GoContractCoverageProvider) Build(
 	patterns []string,
 	rootDir string,
@@ -87,11 +97,12 @@ func (p *GoContractCoverageProvider) Build(
 		stderr = io.Discard
 	}
 
-	ccFunc, degradedPkgs, degradedDetails := BuildContractCoverageFunc(
+	ccFunc, degradedPkgs, degradedDetails, allDegraded := BuildContractCoverageFunc(
 		patterns, rootDir, stderr, p.AIMapperFunc,
 	)
 
 	p.SSADegradedDetails = degradedDetails
+	p.SSAAllDegraded = allDegraded
 
 	return ccFunc, degradedPkgs, nil
 }
@@ -119,7 +130,14 @@ type buildContractCoverageFuncDeps struct {
 // degradedDetails slice is its cause-bearing, index-aligned companion
 // (spec 041, R4): entry i pairs degradedPkgs[i] with the one-line
 // sanitized cause quality.Assess captured at degradation; it is empty
-// when no package degraded.
+// when no package degraded. The returned allDegraded flag is the
+// spec 041 T025 derivation: true when at least one package degraded
+// and the degraded count equals the attempted-package count — every
+// package the pipeline tried to analyze degraded, so GazeCRAP
+// coverage data is wholly unavailable. It is false when any package
+// stayed healthy, none degraded, or package resolution failed (the
+// attempted count is then unknown, so "all degraded" cannot be
+// asserted).
 //
 // The optional aiMapperFn parameter enables AI-assisted assertion
 // mapping when non-nil. It is propagated to each per-package
@@ -129,7 +147,7 @@ func BuildContractCoverageFunc(
 	moduleDir string,
 	stderr io.Writer,
 	aiMapperFn ...quality.AIMapperFunc,
-) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage) {
+) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage, bool) {
 	return buildContractCoverageFuncImpl(patterns, moduleDir, stderr, buildContractCoverageFuncDeps{}, aiMapperFn...)
 }
 
@@ -142,7 +160,7 @@ func buildContractCoverageFuncImpl(
 	stderr io.Writer,
 	deps buildContractCoverageFuncDeps,
 	aiMapperFn ...quality.AIMapperFunc,
-) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage) {
+) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage, bool) {
 	resolvePaths := deps.resolvePackagePaths
 	if resolvePaths == nil {
 		resolvePaths = loader.ResolvePackagePaths
@@ -163,11 +181,11 @@ func buildContractCoverageFuncImpl(
 	pkgPaths, err := resolvePaths(patterns, moduleDir, stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "quality pipeline: failed to resolve packages: %v\n", err)
-		return nil, nil, nil
+		return nil, nil, nil, false
 	}
 
 	if len(pkgPaths) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, false
 	}
 
 	// Load config once for all packages.
@@ -185,8 +203,17 @@ func buildContractCoverageFuncImpl(
 	}
 	coverageMap, degradedPkgs, degradedDetails := buildCovMap(pkgPaths, moduleDir, gazeConfig, stderr, ccDeps)
 
+	// Spec 041 T025: every attempted package degraded. pkgPaths is
+	// deduplicated by loader.ResolvePackagePaths and buildCoverageMap
+	// appends at most one degraded entry per attempted package, so
+	// count equality means the degraded set is exactly the attempted
+	// set — GazeCRAP coverage data is wholly unavailable. Load
+	// failures produce no degraded entry (they are not SSA
+	// degradation), so a partially loaded run keeps the flag false.
+	allDegraded := len(degradedPkgs) > 0 && len(degradedPkgs) == len(pkgPaths)
+
 	if len(coverageMap) == 0 && len(effectsSet) == 0 {
-		return nil, degradedPkgs, degradedDetails
+		return nil, degradedPkgs, degradedDetails, allDegraded
 	}
 
 	_, _ = fmt.Fprintf(stderr, "quality pipeline complete: %d functions with coverage\n", len(coverageMap))
@@ -206,7 +233,7 @@ func buildContractCoverageFuncImpl(
 			return crap.ContractCoverageInfo{Reason: "no_test_coverage"}, false
 		}
 		return crap.ContractCoverageInfo{Reason: "no_effects_detected"}, false
-	}, degradedPkgs, degradedDetails
+	}, degradedPkgs, degradedDetails, allDegraded
 }
 
 // buildEffectsSet runs side effect analysis on each package path and

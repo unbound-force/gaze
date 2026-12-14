@@ -2,6 +2,7 @@ package goprovider
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -204,7 +205,13 @@ func TestBuildContractCoverageFuncImpl_PerPackageCauseCollection(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	ccFunc, degradedPkgs, degradedDetails := buildContractCoverageFuncImpl([]string{"./..."}, ".", &stderr, deps)
+	ccFunc, degradedPkgs, degradedDetails, allDegraded := buildContractCoverageFuncImpl([]string{"./..."}, ".", &stderr, deps)
+
+	// Spec 041 T025: two of three attempted packages degraded — the
+	// healthy package keeps the flag false.
+	if allDegraded {
+		t.Error("allDegraded = true, want false when one of three attempted packages stayed healthy")
+	}
 
 	// SC-002 per-package attribution, in loop order: the healthy package
 	// emits nothing; each degraded package warns with its own cause.
@@ -239,5 +246,99 @@ func TestBuildContractCoverageFuncImpl_PerPackageCauseCollection(t *testing.T) {
 		if degradedDetails[i] != want {
 			t.Errorf("degradedDetails[%d] = %+v, want %+v", i, degradedDetails[i], want)
 		}
+	}
+}
+
+// TestBuildContractCoverageFuncImpl_AllDegradedDerivation pins the spec
+// 041 T025 formula at the derivation site:
+// allDegraded = len(degradedPkgs) > 0 && len(degradedPkgs) == len(pkgPaths).
+// The injected deps let each case pair an attempted-package count with a
+// degraded count without running the real pipeline. Cases mirror the
+// contracts/all-degraded.md truth table: all-degraded is true only when
+// at least one package degraded AND the degraded count equals the
+// attempted count; resolve failure and an empty attempted set keep the
+// flag false (the count is unknown or zero).
+func TestBuildContractCoverageFuncImpl_AllDegradedDerivation(t *testing.T) {
+	const (
+		pkgA = "example.com/proj/internal/a"
+		pkgB = "example.com/proj/internal/b"
+	)
+	coverageWith := func(degraded []string, details []taxonomy.SSADegradedPackage) func([]string, string, *config.GazeConfig, io.Writer, ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
+		return func(_ []string, _ string, _ *config.GazeConfig, _ io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
+			return map[string]crap.ContractCoverageInfo{"pkg:DoWork": {Percentage: 75.0}}, degraded, details
+		}
+	}
+
+	tests := []struct {
+		name         string
+		resolvePkgs  []string
+		resolveErr   error
+		degradedPkgs []string
+		wantAll      bool
+	}{
+		{
+			name:         "all two packages degraded",
+			resolvePkgs:  []string{pkgA, pkgB},
+			degradedPkgs: []string{pkgA, pkgB},
+			wantAll:      true,
+		},
+		{
+			name:         "single package degraded of one attempted",
+			resolvePkgs:  []string{pkgA},
+			degradedPkgs: []string{pkgA},
+			wantAll:      true,
+		},
+		{
+			name:         "subset degraded",
+			resolvePkgs:  []string{pkgA, pkgB},
+			degradedPkgs: []string{pkgA},
+			wantAll:      false,
+		},
+		{
+			name:         "none degraded",
+			resolvePkgs:  []string{pkgA, pkgB},
+			degradedPkgs: nil,
+			wantAll:      false,
+		},
+		{
+			name:        "resolve failed",
+			resolvePkgs: nil,
+			resolveErr:  errors.New("resolve failed"),
+			wantAll:     false,
+		},
+		{
+			name:        "empty package list",
+			resolvePkgs: []string{},
+			wantAll:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var details []taxonomy.SSADegradedPackage
+			for _, pkg := range tt.degradedPkgs {
+				details = append(details, taxonomy.SSADegradedPackage{Package: pkg, Cause: "ssa build failed: probe"})
+			}
+			deps := buildContractCoverageFuncDeps{
+				resolvePackagePaths: func(_ []string, _ string, _ io.Writer) ([]string, error) {
+					return tt.resolvePkgs, tt.resolveErr
+				},
+				loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
+					return config.DefaultConfig()
+				},
+				buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+					return map[string]bool{"pkg:DoWork": true}
+				},
+				buildCoverageMapFn: coverageWith(tt.degradedPkgs, details),
+			}
+			var stderr bytes.Buffer
+			_, _, _, gotAll := buildContractCoverageFuncImpl(
+				[]string{"./..."}, ".", &stderr, deps,
+			)
+			if gotAll != tt.wantAll {
+				t.Errorf("allDegraded = %t, want %t (attempted=%d degraded=%d)",
+					gotAll, tt.wantAll, len(tt.resolvePkgs), len(tt.degradedPkgs))
+			}
+		})
 	}
 }

@@ -96,11 +96,14 @@ func TestBuildContractCoverageFunc_InvalidPattern(t *testing.T) {
 		t.Skip("skipping: invokes go/packages.Load via resolvePackagePaths")
 	}
 	var buf bytes.Buffer
-	fn, _, _ := BuildContractCoverageFunc(
+	fn, _, _, allDegraded := BuildContractCoverageFunc(
 		[]string{"github.com/nonexistent/package/does/not/exist"},
 		t.TempDir(),
 		&buf,
 	)
+	if allDegraded {
+		t.Error("allDegraded = true, want false when package resolution fails (attempted count unknown)")
+	}
 	if fn != nil {
 		_, ok := fn("nonexistent", "Foo")
 		if ok {
@@ -117,8 +120,11 @@ func TestBuildContractCoverageFunc_WelltestedPackage(t *testing.T) {
 	pattern := "github.com/unbound-force/gaze/v2/internal/quality/testdata/src/welltested"
 
 	var buf bytes.Buffer
-	fn, _, _ := BuildContractCoverageFunc([]string{pattern}, ".", &buf)
+	fn, _, _, allDegraded := BuildContractCoverageFunc([]string{pattern}, ".", &buf)
 
+	if allDegraded {
+		t.Error("allDegraded = true, want false for a healthy well-tested package")
+	}
 	if fn == nil {
 		t.Fatal("BuildContractCoverageFunc returned nil; expected non-nil closure for well-tested package")
 	}
@@ -136,10 +142,11 @@ func TestBuildContractCoverageFunc_WelltestedPackage(t *testing.T) {
 // TestGoContractCoverageProvider_Build pins the provider handoff: Build
 // records the cause-bearing degraded details on SSADegradedDetails
 // because the crap.ContractCoverageProvider interface signature cannot
-// carry them (spec 041, R4), and resets the field to nil on a healthy
-// build. Empty patterns resolve to an empty package list without
-// invoking go/packages.Load, so this exercises Build without running
-// the quality pipeline.
+// carry them (spec 041, R4), resets the field to nil on a healthy
+// build, and stashes the T025 all-degraded derivation on
+// SSAAllDegraded. Empty patterns resolve to an empty package list
+// without invoking go/packages.Load, so this exercises Build without
+// running the quality pipeline.
 func TestGoContractCoverageProvider_Build(t *testing.T) {
 	var stderr bytes.Buffer
 	p := NewContractCoverageProvider(&stderr)
@@ -155,6 +162,9 @@ func TestGoContractCoverageProvider_Build(t *testing.T) {
 	}
 	if p.SSADegradedDetails != nil {
 		t.Errorf("SSADegradedDetails = %+v, want nil on healthy build", p.SSADegradedDetails)
+	}
+	if p.SSAAllDegraded {
+		t.Error("SSAAllDegraded = true, want false on empty-pattern build (attempted count unknown)")
 	}
 
 	// Nil Stderr takes the io.Discard branch and still builds cleanly.
@@ -956,7 +966,7 @@ func TestBuildContractCoverageFuncImpl_ResolveError(t *testing.T) {
 		},
 	}
 	var stderr bytes.Buffer
-	fn, degraded, details := buildContractCoverageFuncImpl(
+	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn != nil {
@@ -967,6 +977,9 @@ func TestBuildContractCoverageFuncImpl_ResolveError(t *testing.T) {
 	}
 	if details != nil {
 		t.Errorf("expected nil degradedDetails, got %+v", details)
+	}
+	if allDegraded {
+		t.Error("expected allDegraded=false when resolve fails (attempted count unknown)")
 	}
 	if !strings.Contains(stderr.String(), "failed to resolve packages") {
 		t.Errorf("expected stderr to contain resolve error, got %q", stderr.String())
@@ -980,7 +993,7 @@ func TestBuildContractCoverageFuncImpl_EmptyPkgPaths(t *testing.T) {
 		},
 	}
 	var stderr bytes.Buffer
-	fn, degraded, details := buildContractCoverageFuncImpl(
+	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn != nil {
@@ -991,6 +1004,9 @@ func TestBuildContractCoverageFuncImpl_EmptyPkgPaths(t *testing.T) {
 	}
 	if details != nil {
 		t.Errorf("expected nil degradedDetails, got %+v", details)
+	}
+	if allDegraded {
+		t.Error("expected allDegraded=false for empty package paths (nothing attempted)")
 	}
 }
 
@@ -1011,7 +1027,7 @@ func TestBuildContractCoverageFuncImpl_BothMapsEmpty(t *testing.T) {
 		},
 	}
 	var stderr bytes.Buffer
-	fn, degraded, details := buildContractCoverageFuncImpl(
+	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn != nil {
@@ -1026,12 +1042,18 @@ func TestBuildContractCoverageFuncImpl_BothMapsEmpty(t *testing.T) {
 	if len(details) != 1 || details[0] != (taxonomy.SSADegradedPackage{Package: "example.com/pkg", Cause: "ssa build failed"}) {
 		t.Errorf("expected degradedDetails=[{example.com/pkg ssa build failed}], got %+v", details)
 	}
+	// Spec 041 T025: the single attempted package degraded, so the
+	// early-return branch (both maps empty) still derives
+	// allDegraded=true — GazeCRAP coverage data is wholly unavailable.
+	if !allDegraded {
+		t.Error("expected allDegraded=true when every attempted package degraded (both maps empty branch)")
+	}
 }
 
 func TestBuildContractCoverageFuncImpl_ClosureFound(t *testing.T) {
 	deps := successBCCFDeps()
 	var stderr bytes.Buffer
-	fn, _, _ := buildContractCoverageFuncImpl(
+	fn, _, _, _ := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn == nil {
@@ -1066,7 +1088,7 @@ func TestBuildContractCoverageFuncImpl_ClosureNoTestCoverage(t *testing.T) {
 		},
 	}
 	var stderr bytes.Buffer
-	fn, _, _ := buildContractCoverageFuncImpl(
+	fn, _, _, _ := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn == nil {
@@ -1084,7 +1106,7 @@ func TestBuildContractCoverageFuncImpl_ClosureNoTestCoverage(t *testing.T) {
 func TestBuildContractCoverageFuncImpl_ClosureNoEffects(t *testing.T) {
 	deps := successBCCFDeps()
 	var stderr bytes.Buffer
-	fn, _, _ := buildContractCoverageFuncImpl(
+	fn, _, _, _ := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn == nil {
@@ -1102,7 +1124,11 @@ func TestBuildContractCoverageFuncImpl_ClosureNoEffects(t *testing.T) {
 func TestBuildContractCoverageFuncImpl_HappyPath(t *testing.T) {
 	deps := buildContractCoverageFuncDeps{
 		resolvePackagePaths: func(_ []string, _ string, _ io.Writer) ([]string, error) {
-			return []string{"example.com/pkg"}, nil
+			// Two attempted packages: the healthy one carrying
+			// coverage data and the one that will degrade — matching
+			// the production invariant that degraded packages are
+			// drawn from the attempted set (partial degradation).
+			return []string{"example.com/pkg", "example.com/degraded"}, nil
 		},
 		loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 			return config.DefaultConfig()
@@ -1118,7 +1144,7 @@ func TestBuildContractCoverageFuncImpl_HappyPath(t *testing.T) {
 		},
 	}
 	var stderr bytes.Buffer
-	fn, degraded, details := buildContractCoverageFuncImpl(
+	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
 		[]string{"./..."}, ".", &stderr, deps,
 	)
 	if fn == nil {
@@ -1128,6 +1154,12 @@ func TestBuildContractCoverageFuncImpl_HappyPath(t *testing.T) {
 	// Verify degraded packages are passed through.
 	if len(degraded) != 1 || degraded[0] != "example.com/degraded" {
 		t.Errorf("expected degradedPkgs=[example.com/degraded], got %v", degraded)
+	}
+
+	// Spec 041 T025: one of two attempted packages degraded — partial
+	// degradation keeps the flag false.
+	if allDegraded {
+		t.Error("expected allDegraded=false when only a subset of attempted packages degraded")
 	}
 
 	// Verify the cause-bearing details ride alongside them,
