@@ -343,6 +343,36 @@ func TestCIWorkflow_GitleaksScansChorePRs(t *testing.T) {
 	}
 }
 
+// The MegaLinter container (ghcr.io/oxsecurity/megalinter-go:v10.2.0)
+// ships go 1.26.10 as its runtime toolchain (Alpine apk) with
+// GOTOOLCHAIN=local compiled in, so golangci-lint's go/packages cannot
+// load this module's go 1.27.5 directive. The MegaLinter step forwards
+// GOTOOLCHAIN=auto into the container — the runner passes step env to
+// docker run, and the env var overrides the compiled default — letting
+// go switch to the toolchain pinned in go.mod. Verified inside the
+// pinned image: without the env var, golangci-lint fails with "go.mod
+// requires go >= 1.27.5 (running go 1.26.10; GOTOOLCHAIN=local)";
+// with it, exit 0 and "0 issues."
+func TestCIWorkflow_MegaLinterGoToolchainForwarding(t *testing.T) {
+	job, ok := loadCIWorkflow(t, "mega-linter.yml").Jobs["megalinter"]
+	if !ok {
+		t.Fatal("mega-linter.yml must contain the megalinter job")
+	}
+	var step ciStep
+	found := false
+	for _, s := range job.Steps {
+		if s.ID == "ml" {
+			step, found = s, true
+		}
+	}
+	if !found {
+		t.Fatal(`mega-linter.yml megalinter job must contain the MegaLinter step with id "ml"`)
+	}
+	if got := step.Env["GOTOOLCHAIN"]; got != "auto" {
+		t.Errorf("MegaLinter step env GOTOOLCHAIN = %q, want %q — without it the container's go 1.26.10 (GOTOOLCHAIN=local) cannot load the go 1.27.5 module", got, "auto")
+	}
+}
+
 // --- ci-external-analyzer-support: reusable-workflow input contract ---
 
 // reusableInput decodes one workflow_call input's contract fields.
