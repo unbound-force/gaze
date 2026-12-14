@@ -77,8 +77,8 @@
 - [x] T019 [US2] Thread cause in `internal/provider/goprovider/contract.go:buildContractCoverageFuncImpl` — collect `degradedDetails` across `pkgPaths` loop, return via `crap.Options.SSADegradedDetails` (Options path per R4, avoids ContractCoverageProvider interface change); also handle load-error source from `packages.Load` errors via same channel
 - [x] T020 [US2] Propagate in `internal/crap/analyze.go` — copy `SSADegradedDetails` from `Options` into `Summary.SSADegradedDetails` (same cardinality/order as `SSADegradedPackages`)
 - [x] T021 [US2] Render causes in `internal/crap/report.go:writeSSADiagnostics` — list `"<package>: <cause>"` per entry instead of package name alone
-- [ ] T022 [US2] Render causes in `internal/aireport/render_markdown.go:writeSSACallout` — include cause beside package name in diagnostics section
-- [ ] T023 [US2] Render causes in `internal/crap/crap.html.tmpl` — degraded packages list shows cause
+- [x] T022 [US2] Render causes in `internal/aireport/render_markdown.go:writeSSACallout` — include cause beside package name in diagnostics section
+- [x] T023 [US2] Render causes in `internal/crap/crap.html.tmpl` — degraded packages list shows cause
 - [ ] T024 [US2] Add per-package cause collection tests via `contractCoverageDeps` injection in `internal/provider/goprovider/contract_test.go` and `internal/crap/analyze_test.go` — inject failing `Assess`, assert `Summary.SSADegradedDetails[].Cause` non-empty, degraded warning captured on `bytes.Buffer` matches `SSA degraded for <pkg>: <cause>` (SC-002)
 
 **Checkpoint**: US1 and US2 both work — Go 1.27 SSA succeeds and any remaining degradation explains why on stderr, text, markdown, HTML, and JSON (SC-003).
