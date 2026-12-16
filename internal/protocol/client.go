@@ -129,6 +129,12 @@ func (c *Client) Call(ctx context.Context, method string, params any) (*Response
 		return nil, fmt.Errorf("protocol client is closed")
 	}
 
+	// Without this, a fast analyzer can answer before the select below
+	// runs, and select picks a ready case at random.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+
 	id := c.nextID.Add(1)
 
 	req := Request{

@@ -1190,3 +1190,112 @@ func TestReportWithExternalAnalyzer_ClassificationSectionOnly(t *testing.T) {
 		t.Error("report shows the classification unavailable callout")
 	}
 }
+
+// TestReportWithExternalAnalyzer_NoSSADiagnostics pins FR-010's external
+// negative case (spec 041 T030, contracts/all-degraded.md): SSA degradation
+// surfaces exist only for the native Go provider, so an external-analyzer
+// report carries no SSA diagnostics anywhere — the payload summary, the
+// embedded CRAP and quality JSON, the compact AI payload, and the rendered
+// markdown all stay free of degraded packages, causes, and the all-degraded
+// flag. A false positive here would frame an external run as tooling-limited
+// and excuse its metrics from scrutiny.
+func TestReportWithExternalAnalyzer_NoSSADiagnostics(t *testing.T) {
+	moduleDir := t.TempDir()
+	goMod := filepath.Join(moduleDir, "go.mod")
+	if err := os.WriteFile(goMod, []byte("module fake\ngo 1.25\n"), 0o644); err != nil {
+		t.Fatalf("writing go.mod: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
+		context.Background(), fakeBinaryPath, "python", moduleDir, []string{"./..."}, &stderr,
+		aireport.AllSections().Steps())
+	if err != nil {
+		t.Fatalf("buildExternalReportAnalyzeFunc: %v", err)
+	}
+	defer cleanup()
+
+	payload, err := analyzeFunc([]string{"./..."}, moduleDir)
+	if err != nil {
+		t.Fatalf("analyzeFunc: %v\nstderr: %s", err, stderr.String())
+	}
+
+	// Payload summary: applyExternalReportCRAP and applyExternalReportQuality
+	// copy only CRAP metrics and classification counts; every SSA field must
+	// stay zero.
+	if payload.Summary.SSADegraded || payload.Summary.SSAAllDegraded {
+		t.Errorf("external run must not set SSA degradation flags: %+v", payload.Summary)
+	}
+	if len(payload.Summary.SSADegradedPackages) != 0 || len(payload.Summary.SSADegradedDetails) != 0 {
+		t.Errorf("external run must not carry SSA diagnostics: %+v", payload.Summary)
+	}
+
+	// Embedded CRAP JSON: crap.Summary marks all three SSA keys omitempty, so
+	// a healthy summary emits none of them.
+	if payload.CRAP == nil {
+		t.Fatal("payload.CRAP is nil — the external CRAP step did not run")
+	}
+	var crapEnvelope struct {
+		Summary map[string]json.RawMessage `json:"summary"`
+	}
+	if err := json.Unmarshal(payload.CRAP, &crapEnvelope); err != nil {
+		t.Fatalf("unmarshal CRAP section: %v\nraw: %s", err, payload.CRAP)
+	}
+	for _, key := range []string{"ssa_all_degraded", "ssa_degraded_packages", "ssa_degraded_details"} {
+		if raw, ok := crapEnvelope.Summary[key]; ok {
+			t.Errorf("external CRAP summary must omit %s, got %s", key, raw)
+		}
+	}
+
+	// Embedded quality JSON: taxonomy.PackageSummary always emits ssa_degraded
+	// (false here) but omits its degraded companions.
+	if payload.Quality == nil {
+		t.Fatal("payload.Quality is nil — the external quality step did not run")
+	}
+	var qualityEnvelope struct {
+		Summary map[string]json.RawMessage `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(payload.Quality, &qualityEnvelope); err != nil {
+		t.Fatalf("unmarshal quality section: %v\nraw: %s", err, payload.Quality)
+	}
+	if raw, ok := qualityEnvelope.Summary["ssa_degraded"]; !ok || string(raw) != "false" {
+		t.Errorf("quality_summary.ssa_degraded = %s (present=%v), want false", raw, ok)
+	}
+	for _, key := range []string{"ssa_all_degraded", "ssa_degraded_packages", "ssa_degraded_details"} {
+		if raw, ok := qualityEnvelope.Summary[key]; ok {
+			t.Errorf("external quality summary must omit %s, got %s", key, raw)
+		}
+	}
+
+	// Compact AI payload: the top-level summary keeps the same absence.
+	// ssa_degraded and ssa_degraded_packages are always-present keys (false
+	// and null); only the omitempty companions are probed here.
+	compact, err := payload.CompactForAI()
+	if err != nil {
+		t.Fatalf("CompactForAI: %v", err)
+	}
+	var compactTop struct {
+		Summary map[string]json.RawMessage `json:"summary"`
+	}
+	if err := json.Unmarshal(compact, &compactTop); err != nil {
+		t.Fatalf("unmarshal compact payload: %v", err)
+	}
+	for _, key := range []string{"ssa_all_degraded", "ssa_degraded_details"} {
+		if raw, ok := compactTop.Summary[key]; ok {
+			t.Errorf("compact summary must omit %s, got %s", key, raw)
+		}
+	}
+
+	// Rendered markdown: no SSA callout of either kind may appear. An empty
+	// Sections list renders all sections, so both the CRAP and quality
+	// section bodies are exercised.
+	report, err := aireport.RenderMarkdown(payload, aireport.AIOutcome{})
+	if err != nil {
+		t.Fatalf("render markdown: %v", err)
+	}
+	for _, needle := range []string{"SSA analysis degraded in all packages", "SSA analysis degraded for "} {
+		if strings.Contains(report, needle) {
+			t.Errorf("external report must not render the %q callout", needle)
+		}
+	}
+}

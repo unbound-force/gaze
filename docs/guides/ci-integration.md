@@ -161,7 +161,7 @@ That gives CI two useful properties:
 to stderr — so a project-customized agent cannot change CI output.
 
 The [Reusable Workflow](#reusable-workflow) has this behavior from v2.4.0, the
-first release that contains it. Its `gaze-version` default is `v2.8.0`. A
+first release that contains it. Its `gaze-version` default is `v2.9.0`. A
 caller that pins `uses:` below `@v2.4.0`, or passes an older `gaze-version`,
 installs a binary whose adapter output is not validated. (Gaze's own CI
 dogfoods the reusable workflow with `build-from-source: true`, so it always
@@ -192,9 +192,9 @@ unset threshold input arrives as `0` and is enforced, so a caller pinned below
 | `max-gaze-crapload` | number | no | `-1` | Fail when the GazeCRAPload exceeds this value. A negative value means unset: the flag is omitted and the report is report-only for this threshold. `0` is a live threshold. |
 | `min-contract-coverage` | number | no | `-1` | Fail when average contract coverage falls below this percentage. A negative value means unset: the flag is omitted and the report is report-only for this threshold. `0` is a live threshold. |
 | `opencode-version` | string | no | `1.19.0` | opencode-ai npm version to install. |
-| `gaze-version` | string | no | `v2.8.0` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
+| `gaze-version` | string | no | `v2.9.0` | gaze release tag to install. Ignored when `build-from-source` is `true`. |
 | `build-from-source` | boolean | no | `false` | Build gaze from the checked-out tree instead of installing `gaze-version`. Intended only for the gaze repository's own dogfood job; fails unless the checked-out module is `github.com/unbound-force/gaze/v2`. |
-| `go-version` | string | no | `1.25` | Go toolchain version for the report job. |
+| `go-version` | string | no | `1.27` | Go toolchain version for the report job. |
 | `analyzer` | string | no | `""` | External analyzer binary (e.g. `gaze-analyzer-typescript`, `gaze-analyzer-python`). When set, the report runs `gaze report <packages> --analyzer=<analyzer>` and `coverprofile` is omitted — the analyzer reads coverage from the artifact contents. |
 | `language` | string | no | `""` | Language override passed as `--language` when non-empty. |
 | `packages` | string | no | `./...` | Package pattern to analyze (e.g. `./src/...` to exclude scaffolded `.opencode/` code). Replaces the hard-coded `./...` positional argument. |
@@ -397,10 +397,10 @@ jobs:
     needs: test
     permissions:
       contents: read
-    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.8.0
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.9.0
     with:
       coverage-artifact: coverage-out
-      gaze-version: v2.8.0
+      gaze-version: v2.9.0
       max-crapload: 38
       max-gaze-crapload: 6
       min-contract-coverage: 8
@@ -439,7 +439,7 @@ Consumers using an external analyzer (e.g. [reading-stone](https://github.com/ze
 
 ```yaml
   gaze-ai-report:
-    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.8.0
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_ai_report.yml@v2.9.0
     with:
       coverage-artifact: coverage-out
       analyzer: gaze-analyzer-typescript
@@ -465,6 +465,14 @@ The `setup` input is required in practice whenever `analyzer` is set: the report
   `GH_TOKEN` before invoking the AI CLI.
 - Supply-chain-sensitive consumers may pin `uses:` to the release tag's
   commit SHA instead of the mutable tag.
+- Installing gaze compiles it on the report-job runner (`go install`), so the
+  runner's Go toolchain must satisfy the `go` directive of the pinned
+  `gaze-version`. Gaze releases that carry the Go 1.27 module directive
+  require Go 1.27.5 or newer; with `GOTOOLCHAIN=auto` (the Go default) an
+  older `go-version` input forwards automatically, while `GOTOOLCHAIN=local`
+  pinned below 1.27.5 fails the install with
+  `go.mod requires go >= 1.27.5`. `build-from-source: true` builds the
+  checked-out gaze tree and carries the same requirement.
 
 ## Coverage Profile Reuse
 
@@ -651,3 +659,7 @@ The AI adapter returned no content. Check that:
 - The `opencode-config` secret (reusable workflow) parses as strict JSON — a malformed config surfaces as "empty output"; validate it locally with `jq` before storing it
 
 See [AI Reports](ai-reports.md) for adapter-specific setup.
+
+### Every package reports SSA degradation
+
+Gaze's SSA quality analysis probes the `go` toolchain on `PATH` with a query that bypasses `GOTOOLCHAIN` forwarding. When that `go` binary is older than your module's `go` directive (a mixed-toolchain environment), the standard library is type-checked at the older version and SSA degrades on every package with tests — the report flags it as a tooling limitation (`ssa_all_degraded`), not a coverage gap. Run gaze with the toolchain matching your `go` directive on `PATH`, and unset any stale exported `GOROOT`; each degradation warning names the underlying error, which is the quickest confirmation of the mismatch.

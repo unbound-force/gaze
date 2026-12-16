@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // makeStat constructs a FunctionComplexity for testing.
@@ -502,5 +504,234 @@ func TestBuildSummary_RecommendedActions_Truncated(t *testing.T) {
 	// (c) Truncated to 20.
 	if len(summary.RecommendedActions) != 20 {
 		t.Errorf("expected 20 recommended actions (truncated), got %d", len(summary.RecommendedActions))
+	}
+}
+
+// --- Spec 041 T020: SSADegradedDetails propagation into Summary ---
+
+// TestBuildSummary_SSADegradedDetailsVerbatim pins the propagation
+// contract for aligned input: degraded Options carrying details produce
+// Summary details verbatim — same cardinality, same order, index-aligned
+// with SSADegradedPackages. The causes carry deliberately
+// unsanitized-looking content (embedded newline, surrounding whitespace)
+// to pin the single-sanitization rule: sanitization happened once at
+// capture (T017/T018) and must not repeat here
+// (contracts/cause-format.md).
+func TestBuildSummary_SSADegradedDetailsVerbatim(t *testing.T) {
+	scores := []Score{{Function: "Foo", Complexity: 3, CRAP: 3.1}}
+	pkgs := []string{
+		"example.com/proj/internal/foo",
+		"example.com/proj/internal/bar",
+	}
+	details := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/proj/internal/foo", Cause: "ssa build panic: untyped constant\nstack: goroutine 1 [running]"},
+		{Package: "example.com/proj/internal/bar", Cause: "  could not load package  "},
+	}
+	opts := DefaultOptions()
+	opts.SSADegradedDetails = details
+
+	summary := buildSummary(scores, opts, pkgs)
+
+	if len(summary.SSADegradedPackages) != len(pkgs) {
+		t.Fatalf("SSADegradedPackages cardinality = %d, want %d", len(summary.SSADegradedPackages), len(pkgs))
+	}
+	if len(summary.SSADegradedDetails) != len(details) {
+		t.Fatalf("SSADegradedDetails cardinality = %d, want %d", len(summary.SSADegradedDetails), len(details))
+	}
+	for i, want := range details {
+		got := summary.SSADegradedDetails[i]
+		if got.Package != want.Package {
+			t.Errorf("details[%d].Package = %q, want %q", i, got.Package, want.Package)
+		}
+		if got.Cause != want.Cause {
+			t.Errorf("details[%d].Cause = %q, want %q (verbatim, not re-sanitized)", i, got.Cause, want.Cause)
+		}
+		if got.Package != pkgs[i] {
+			t.Errorf("details[%d].Package = %q, want packages[%d] = %q (index alignment)",
+				i, got.Package, i, pkgs[i])
+		}
+	}
+}
+
+// TestBuildSummary_SSADegradedDetailsSynthesizedWhenMissing pins the
+// alignment safety net (data-model.md §6): a provider implementing only
+// the base ContractCoverageProvider interface reports degraded packages
+// with no details on Options, so the summary synthesizes index-aligned
+// entries carrying the package name and Cause "unknown" — the dual-field
+// contract (same cardinality, same package at i) never breaks.
+func TestBuildSummary_SSADegradedDetailsSynthesizedWhenMissing(t *testing.T) {
+	scores := []Score{{Function: "Foo", Complexity: 3, CRAP: 3.1}}
+	pkgs := []string{
+		"example.com/proj/internal/foo",
+		"example.com/proj/internal/bar",
+	}
+	opts := DefaultOptions() // no SSADegradedDetails — base provider
+
+	summary := buildSummary(scores, opts, pkgs)
+
+	if len(summary.SSADegradedDetails) != len(pkgs) {
+		t.Fatalf("SSADegradedDetails cardinality = %d, want %d (synthesized)",
+			len(summary.SSADegradedDetails), len(pkgs))
+	}
+	for i, pkg := range pkgs {
+		got := summary.SSADegradedDetails[i]
+		if got.Package != pkg {
+			t.Errorf("details[%d].Package = %q, want %q (aligned to packages list)", i, got.Package, pkg)
+		}
+		if got.Cause != "unknown" {
+			t.Errorf("details[%d].Cause = %q, want %q", i, got.Cause, "unknown")
+		}
+	}
+}
+
+// TestBuildSummary_SSADegradedFieldsAbsentWhenHealthy pins the healthy
+// run: no degraded packages means both degraded Summary fields stay nil.
+// It also pins that stray details on Options with an empty packages list
+// stay nil — the packages list is the alignment authority, so details are
+// never emitted without their packages.
+func TestBuildSummary_SSADegradedFieldsAbsentWhenHealthy(t *testing.T) {
+	scores := []Score{{Function: "Foo", Complexity: 3, CRAP: 3.1}}
+	opts := DefaultOptions()
+
+	summary := buildSummary(scores, opts, nil)
+
+	if summary.SSADegradedPackages != nil {
+		t.Errorf("SSADegradedPackages = %v, want nil on a healthy run", summary.SSADegradedPackages)
+	}
+	if summary.SSADegradedDetails != nil {
+		t.Errorf("SSADegradedDetails = %v, want nil on a healthy run", summary.SSADegradedDetails)
+	}
+
+	// Stray details without degraded packages stay nil too.
+	opts.SSADegradedDetails = []taxonomy.SSADegradedPackage{
+		{Package: "example.com/proj/internal/foo", Cause: "orphan"},
+	}
+	summary = buildSummary(scores, opts, nil)
+	if summary.SSADegradedDetails != nil {
+		t.Errorf("SSADegradedDetails = %v, want nil when packages list is empty regardless of details",
+			summary.SSADegradedDetails)
+	}
+}
+
+// TestBuildSummary_SSADegradedDetailsTruncatedToPackages pins the
+// malformed-input repair: details longer than packages trust the packages
+// list as the alignment authority — the result carries exactly
+// len(packages) entries, the prefix verbatim, the excess dropped.
+// Deterministic: only the first len(packages) details entries survive.
+func TestBuildSummary_SSADegradedDetailsTruncatedToPackages(t *testing.T) {
+	scores := []Score{{Function: "Foo", Complexity: 3, CRAP: 3.1}}
+	pkgs := []string{"example.com/proj/internal/foo"}
+	details := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/proj/internal/foo", Cause: "first"},
+		{Package: "example.com/proj/internal/other", Cause: "excess"},
+	}
+	opts := DefaultOptions()
+	opts.SSADegradedDetails = details
+
+	summary := buildSummary(scores, opts, pkgs)
+
+	if len(summary.SSADegradedDetails) != len(pkgs) {
+		t.Fatalf("SSADegradedDetails cardinality = %d, want %d (truncated to packages)",
+			len(summary.SSADegradedDetails), len(pkgs))
+	}
+	got := summary.SSADegradedDetails[0]
+	if got.Package != pkgs[0] {
+		t.Errorf("details[0].Package = %q, want %q", got.Package, pkgs[0])
+	}
+	if got.Cause != "first" {
+		t.Errorf("details[0].Cause = %q, want %q (prefix kept verbatim)", got.Cause, "first")
+	}
+}
+
+// TestAlignDegradedDetails_EmptyPackagesReturnsNil pins the
+// packages-as-authority rule at the helper boundary: an empty packages
+// list yields nil details even when details carries entries. buildSummary
+// guards the call site (it only invokes the helper with non-empty
+// packages), so the helper's own guard is pinned directly here.
+func TestAlignDegradedDetails_EmptyPackagesReturnsNil(t *testing.T) {
+	details := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/proj/internal/foo", Cause: "orphan"},
+	}
+	for _, tc := range []struct {
+		name string
+		pkgs []string
+	}{
+		{name: "nil packages", pkgs: nil},
+		{name: "empty packages", pkgs: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := alignDegradedDetails(tc.pkgs, details); got != nil {
+				t.Errorf("alignDegradedDetails(%v, details) = %v, want nil", tc.pkgs, got)
+			}
+		})
+	}
+}
+
+// TestAlignDegradedDetails_PackageFromAuthorityOnMismatch pins the
+// packages-as-authority rule against divergent same-length input:
+// details whose Package disagrees with ssaDegradedPkgs must not pass
+// the mismatched package through — the result carries the authority
+// list's package at position i alongside the details' cause, so every
+// renderer's "<package>: <cause>" composition stays index-aligned
+// with the JSON the dual fields carry (data-model.md §6).
+func TestAlignDegradedDetails_PackageFromAuthorityOnMismatch(t *testing.T) {
+	pkgs := []string{
+		"example.com/proj/internal/foo",
+		"example.com/proj/internal/bar",
+	}
+	details := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/other/internal/wrong", Cause: "cause for foo"},
+		{Package: "example.com/other/internal/alsowrong", Cause: "cause for bar"},
+	}
+
+	got := alignDegradedDetails(pkgs, details)
+
+	if len(got) != len(pkgs) {
+		t.Fatalf("alignDegradedDetails cardinality = %d, want %d", len(got), len(pkgs))
+	}
+	for i := range pkgs {
+		if got[i].Package != pkgs[i] {
+			t.Errorf("aligned[%d].Package = %q, want packages[%d] = %q (packages list is the authority)",
+				i, got[i].Package, i, pkgs[i])
+		}
+		if got[i].Cause != details[i].Cause {
+			t.Errorf("aligned[%d].Cause = %q, want details[%d].Cause = %q (cause kept verbatim)",
+				i, got[i].Cause, i, details[i].Cause)
+		}
+	}
+}
+
+// TestBuildSummary_SSADegradedDetailsTailSynthesizedWhenShort pins the
+// mirror of the truncation rule: details shorter than packages keep the
+// prefix verbatim and synthesize the tail with Cause "unknown" — the same
+// packages-as-authority rule, applied deterministically to the other
+// malformed direction so the dual-field contract holds either way.
+func TestBuildSummary_SSADegradedDetailsTailSynthesizedWhenShort(t *testing.T) {
+	scores := []Score{{Function: "Foo", Complexity: 3, CRAP: 3.1}}
+	pkgs := []string{
+		"example.com/proj/internal/foo",
+		"example.com/proj/internal/bar",
+		"example.com/proj/internal/baz",
+	}
+	details := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/proj/internal/foo", Cause: "captured"},
+	}
+	opts := DefaultOptions()
+	opts.SSADegradedDetails = details
+
+	summary := buildSummary(scores, opts, pkgs)
+
+	if len(summary.SSADegradedDetails) != len(pkgs) {
+		t.Fatalf("SSADegradedDetails cardinality = %d, want %d", len(summary.SSADegradedDetails), len(pkgs))
+	}
+	wantCauses := []string{"captured", "unknown", "unknown"}
+	for i, wantCause := range wantCauses {
+		got := summary.SSADegradedDetails[i]
+		if got.Package != pkgs[i] {
+			t.Errorf("details[%d].Package = %q, want %q", i, got.Package, pkgs[i])
+		}
+		if got.Cause != wantCause {
+			t.Errorf("details[%d].Cause = %q, want %q", i, got.Cause, wantCause)
+		}
 	}
 }

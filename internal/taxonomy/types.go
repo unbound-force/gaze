@@ -509,6 +509,21 @@ type PackageSummary struct {
 	// construction failed. Populated when SSADegraded is true.
 	SSADegradedPackages []string `json:"ssa_degraded_packages,omitempty"`
 
+	// SSADegradedDetails is the cause-bearing, index-aligned companion
+	// of SSADegradedPackages: both lists carry the same package at
+	// position i, and the detail entry at i adds that package's
+	// degradation cause (see SSADegradedPackage). Populated together
+	// with SSADegradedPackages and present only when at least one
+	// package degraded; omitted otherwise. Consumers that read only
+	// SSADegradedPackages keep working.
+	SSADegradedDetails []SSADegradedPackage `json:"ssa_degraded_details,omitempty"`
+
+	// SSAAllDegraded is true when SSA construction failed for every
+	// analyzed package in the run, signalling a tooling limitation
+	// rather than a coverage gap. Present only when true; a clean run
+	// or a partially degraded run omits the field entirely.
+	SSAAllDegraded bool `json:"ssa_all_degraded,omitempty"`
+
 	// SkippedTests is the number of test functions that were
 	// skipped because no target function could be resolved.
 	// This typically happens with BDD frameworks (e.g., Ginkgo)
@@ -528,6 +543,26 @@ type PackageSummary struct {
 	// analysis, which reports classification via `gaze analyze
 	// --classify` instead.
 	ClassificationCounts *ClassificationCounts `json:"classification_counts,omitempty"`
+}
+
+// SSADegradedPackage pairs a degraded package with the underlying cause
+// that triggered SSA degradation. It is the richer, cause-bearing form
+// of the SSADegradedPackages []string list that crap.Summary and
+// PackageSummary already carry: both fields are populated together and
+// are index-aligned — the same package appears at position i in each.
+type SSADegradedPackage struct {
+	// Package is the import path of the degraded package (e.g.,
+	// "github.com/unbound-force/gaze/v2/internal/crap"). Non-empty; the
+	// same string already stored in the SSADegradedPackages list.
+	Package string `json:"package"`
+
+	// Cause is the one-line, sanitized summary of the underlying error:
+	// first line only (no stack trace), whitespace-trimmed, absolute
+	// paths relativized to the module root, and capped at 200 runes.
+	// Non-empty whenever a degraded entry is produced — at least
+	// "unknown" when no error is available — and already sanitized at
+	// construction; renderers do no further trimming.
+	Cause string `json:"cause"`
 }
 
 // ClassificationCounts tallies side effects by their contractual
