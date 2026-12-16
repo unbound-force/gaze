@@ -129,7 +129,7 @@ Phase 1 design (below).*
 | JSON schema additions | Existing schema validation test extended | New fields accepted, old fields unchanged | No regression |
 | External analyzer path | Unit | No SSA diagnostics emitted when SSA not attempted | Branch |
 | Coverage anomaly (if distinct bug found) | Regression fixture | Previously 0% function now reports ground-truth coverage | Fails if bug returns |
-| Go 1.27 SSA success | Integration (fixture or gh-hud clone) | Zero degraded packages on Go 1.27 module | SC-001 |
+| Go 1.27 SSA success | Integration (fixture or downstream consumer clone) | Zero degraded packages on Go 1.27 module | SC-001 |
 
 **Ratchets and gates**:
 

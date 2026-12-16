@@ -21,8 +21,8 @@ concurrency:
 
 jobs:
   # Decides whether the heavy jobs must run: jflowers/ship's pr-scope.yml
-  # outputs code == 'false' only for Dewey learnings PRs and gh-hud
-  # toolkit rollouts, and 'true' for pushes and everything else.
+  # outputs code == 'false' only for Dewey learnings PRs and
+  # toolkit rollout PRs, and 'true' for pushes and everything else.
   scope:
     uses: jflowers/ship/.github/workflows/pr-scope.yml@89679f740f9a24b84eeb70d28ccefec616313f01 # v0.13.0
     permissions:

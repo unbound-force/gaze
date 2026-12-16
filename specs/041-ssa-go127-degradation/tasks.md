@@ -52,7 +52,7 @@
 - [x] T009 [US1] Bump `go` directive in `go.mod` to `go 1.27.5` (per R1; if `actions/setup-go` offers `1.27` as latest patch, directive pins to vibe-check-validated `1.27.5`)
 - [x] T010 [US1] Bump `golang.org/x/tools` to `v0.54.0` (or latest `v0.54.x` patch carrying Go 1.27 support) in `go.mod`, run `go mod tidy`, verify `go list -m golang.org/x/tools` and `go build ./...` on Go 1.27 toolchain
 - [x] T011 [US1] Update CI matrix in `.github/workflows/test.yml` — change `go-version: ["1.24", "1.25"]` to `["1.24", "1.25", "1.27"]` in both `unit-and-integration` and `e2e` jobs; keep release-validation guards on `1.25` and threshold check on `1.24` per R2
-- [x] T012 [US1] Verify fix on Go 1.27 module: build `gaze` (`go build -o /tmp/gaze ./cmd/gaze`), run `gaze report` and `gaze crap --coverprofile=... --format=json` against Go 1.27 fixture or `jflowers/gh-hud` clone at `go 1.27.5`; assert SC-001 — zero version-gap degraded packages, `avgContractCoverage` non-nil, quadrant_counts non-zero, no version-gap warning (SC-002)
+- [x] T012 [US1] Verify fix on Go 1.27 module: build `gaze` (`go build -o /tmp/gaze ./cmd/gaze`), run `gaze report` and `gaze crap --coverprofile=... --format=json` against Go 1.27 fixture or a downstream consumer clone at `go 1.27.5`; assert SC-001 — zero version-gap degraded packages, `avgContractCoverage` non-nil, quadrant_counts non-zero, no version-gap warning (SC-002)
 - [x] T013 [US1] Verify no regression on Go 1.24/1.25: run existing test suite on older fixtures, compare CRAP/GazeCRAP/contract coverage within regression tolerances vs T001 baselines; `CI OK` passes on all three matrix entries (SC-006, SC-007)
 
 **Checkpoint**: US1 fully functional — Go 1.27 modules get contract coverage, older modules unchanged. Dogfood thresholds `38/6/8` unchanged; `gaze crap --format=json ./...` baseline compared, gate not edited.
@@ -106,11 +106,11 @@
 ## Phase 6: User Story 4 — Anomalous 0% line coverage second look (Priority: P2)
 
 **Goal**: Determine whether `(*Dispatcher).Sessions` 0% anomaly shares SSA root cause or is a distinct coverage-join/path-normalization bug; fix minimal bug if found or document why 0% is correct
-**Independent Test**: On `gh-hud` fixture, verify previously-0% function reports non-zero line coverage, or document why 0% is correct (SC-005)
+**Independent Test**: On the downstream consumer fixture, verify previously-0% function reports non-zero line coverage, or document why 0% is correct (SC-005)
 
 ### Implementation for User Story 4
 
-- [x] T031 [US4] Reproduce anomaly: on Go 1.27 fixture (or `gh-hud` clone), run `go test -coverprofile=coverage.out ./...` for ground truth, then `gaze crap --coverprofile=coverage.out ./... --format=json` and compare; check `(*Dispatcher).Sessions` and similar previously-0% functions (FR-011, quickstart.md §6)
+- [x] T031 [US4] Reproduce anomaly: on Go 1.27 fixture (or downstream consumer clone), run `go test -coverprofile=coverage.out ./...` for ground truth, then `gaze crap --coverprofile=coverage.out ./... --format=json` and compare; check `(*Dispatcher).Sessions` and similar previously-0% functions (FR-011, quickstart.md §6)
 - [x] T032 [US4] Triage: if toolchain bump (Phase 3) already resolved 0% (non-zero after fix), document evidence and close with no further code change (R7 step 2 satisfied, SC-005 alternative)
 - [x] T033 [US4] If anomaly persists, audit `internal/crap/coverage.go` — `funcCoverage` block-to-function overlap, `findFunctions` AST extents, `resolveFilePath` profile→file mapping, `internal/crap/analyze.go:computeScores` join; known risks: `resolveFilePath` `""` silent drop, `findFunctions` fresh parse FileSet, `funcCoverage` early-break on `profile.Blocks` order
 - [x] T034 [US4] If distinct join bug found, fix under FR-012/FR-013 — minimal change so unaffected functions’ CRAP/GazeCRAP/contract coverage unchanged, add regression test in `internal/crap/coverage_test.go` that would fail if 0% misreporting returned; if no bug (0% is correct measurement), document with evidence per SC-005

@@ -16,7 +16,7 @@ Integration Tests (Go 1.24)`, `Unit + Integration Tests (Go 1.25)`,
 AI Report are not required checks.
 
 Learnings PRs only add Markdown under `.uf/dewey/learnings/` and
-are opened, approved, and merged by automation (gh-hud,
+are opened, approved, and merged by automation (a dispatcher,
 uf-divisor, auto-merge). With `strict: true`, each must be updated
 from `main` and re-run full CI before it can merge.
 

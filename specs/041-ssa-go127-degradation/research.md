@@ -283,7 +283,7 @@ len(healthyPkgs)` in the report pipeline.
 before committing to a fix. The investigation is a
 first-class phase with a go/no-go on FR-012:
 
-1. Reproduce on `gh-hud` or a minimal fixture: run
+1. Reproduce on the downstream consumer or a minimal fixture: run
    `go test -coverprofile=coverage.out ./...` to get
    ground-truth coverage, then `gaze crap --coverprofile
    coverage.out ./...` and compare.
