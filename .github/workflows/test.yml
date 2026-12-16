@@ -51,6 +51,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+          # setup-go v7 sets GOTOOLCHAIN=local, so a cached older 1.27.x
+          # cannot forward to the go.mod floor; resolve the newest patch.
+          check-latest: true
 
       - name: Test release module validation
         run: .github/scripts/test-validate-module-major.sh
@@ -106,6 +109,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+          # setup-go v7 sets GOTOOLCHAIN=local, so a cached older 1.27.x
+          # cannot forward to the go.mod floor; resolve the newest patch.
+          check-latest: true
 
       - name: Self-Check Tests
         run: go test -race -count=1 -run 'TestRunSelfCheck' -timeout 30m ./cmd/gaze/...
