@@ -4,9 +4,9 @@
 
 Learnings PRs — `chore(dewey): store learnings from …` on branches
 `chore/dewey-learnings-*` — only add Markdown files under
-`.uf/dewey/learnings/`. gh-hud opens them from the fleet's checkouts,
-uf-divisor approves them when every file is a learning
-(jflowers/gh-hud#18), and auto-merge lands them. Nothing in them can
+`.uf/dewey/learnings/`. Automation opens them from the fleet's
+checkouts, uf-divisor approves them when every file is a learning,
+and auto-merge lands them. Nothing in them can
 break a build, a test, or a lint, yet each one runs the repository's
 full CI on every push and on every update from `main`.
 
@@ -136,7 +136,7 @@ issue: #372.)
 ### I. Autonomous Collaboration
 
 **Assessment**: PASS. The fully agent-driven learnings-PR flow —
-gh-hud opens, uf-divisor approves, auto-merge lands — keeps working
+automation opens, uf-divisor approves, auto-merge lands — keeps working
 without humans babysitting a CI queue. The CI decision is expressed
 as a workflow artifact (the `changes` job output and the `CI OK`
 aggregate check) that other automation consumes, not as runtime
