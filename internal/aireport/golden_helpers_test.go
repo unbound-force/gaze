@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // Shared golden-test helpers for spec 040 (T005).
@@ -86,17 +88,19 @@ func goldenPath(name string) string {
 // carry it under a separate top-level "summary" key that only this
 // test decoder reads. Keep the fields in sync with ReportSummary.
 type fixtureSummary struct {
-	TotalFunctions      int      `json:"total_functions"`
-	CRAPload            *int     `json:"crapload"`
-	GazeCRAPload        *int     `json:"gaze_crapload"`
-	AvgContractCoverage *int     `json:"avg_contract_coverage"`
-	SSADegraded         bool     `json:"ssa_degraded"`
-	SSADegradedPackages []string `json:"ssa_degraded_packages"`
-	Contractual         int      `json:"contractual"`
-	Ambiguous           int      `json:"ambiguous"`
-	Incidental          int      `json:"incidental"`
-	SkippedTests        int      `json:"skipped_tests"`
-	SkippedTestNames    []string `json:"skipped_test_names"`
+	TotalFunctions      int                           `json:"total_functions"`
+	CRAPload            *int                          `json:"crapload"`
+	GazeCRAPload        *int                          `json:"gaze_crapload"`
+	AvgContractCoverage *int                          `json:"avg_contract_coverage"`
+	SSADegraded         bool                          `json:"ssa_degraded"`
+	SSADegradedPackages []string                      `json:"ssa_degraded_packages"`
+	SSADegradedDetails  []taxonomy.SSADegradedPackage `json:"ssa_degraded_details"`
+	SSAAllDegraded      bool                          `json:"ssa_all_degraded"`
+	Contractual         int                           `json:"contractual"`
+	Ambiguous           int                           `json:"ambiguous"`
+	Incidental          int                           `json:"incidental"`
+	SkippedTests        int                           `json:"skipped_tests"`
+	SkippedTestNames    []string                      `json:"skipped_test_names"`
 }
 
 // reportSummary converts the fixture mirror into the production type.

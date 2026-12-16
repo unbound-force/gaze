@@ -44,6 +44,14 @@ type Options struct {
 	// error to simulate SSA build failure.
 	BuildSSAFunc func(*packages.Package) (*ssa.Program, *ssa.Package, error)
 
+	// ModuleDir is the absolute path of the module root under analysis. It
+	// scopes path sanitization in SSA-degradation causes (SanitizeCause):
+	// absolute paths under ModuleDir render "."-relative, while every other
+	// absolute or "~/" path is scrubbed so no runner filesystem layout
+	// leaks. Empty means the module root is unknown — causes stay sanitized
+	// but no path is relativized.
+	ModuleDir string
+
 	// AIMapperFunc is an optional callback for AI-assisted assertion
 	// mapping. When non-nil, it is called as a final fallback for
 	// assertions that all mechanical passes fail to map. The AI
@@ -75,7 +83,10 @@ func DefaultOptions() Options {
 // contract coverage, over-specification, and assertion mapping are
 // zero-valued because target inference requires SSA. The returned
 // PackageSummary.SSADegraded is set to true so callers and
-// consumers can distinguish partial results from full-fidelity ones.
+// consumers can distinguish partial results from full-fidelity ones,
+// and PackageSummary.SSADegradedDetails carries the single
+// index-aligned entry pairing the degraded test package with the
+// sanitized cause (FR-005/FR-006).
 func Assess(
 	results []taxonomy.AnalysisResult,
 	testPkg *packages.Package,
@@ -120,6 +131,7 @@ func Assess(
 		buildSSA = opts.BuildSSAFunc
 	}
 	var ssaDegraded bool
+	var ssaCause string
 	_, ssaPkg, err := buildSSA(testPkg)
 	if err != nil {
 		// SSA construction failed — degrade gracefully instead of
@@ -127,10 +139,13 @@ func Assess(
 		// require SSA, so degraded reports will have zero-valued
 		// coverage and over-specification metrics.
 		ssaDegraded = true
+		// Sanitize once: the stored cause and the warning must carry the
+		// same one-line rendering (contracts/cause-format.md, FR-006).
+		ssaCause = SanitizeCause(err.Error(), opts.ModuleDir)
 		if opts.Stderr != nil {
 			_, _ = fmt.Fprintf(opts.Stderr,
-				"warning: SSA construction failed for %s, quality results are partial: %v\n",
-				testPkg.PkgPath, err)
+				"warning: SSA construction failed for %s, quality results are partial: %s\n",
+				testPkg.PkgPath, ssaCause)
 		}
 	}
 
@@ -261,6 +276,13 @@ func Assess(
 	summary.SSADegraded = ssaDegraded
 	if ssaDegraded {
 		summary.SSADegradedPackages = []string{testPkg.PkgPath}
+		// Assess analyzes one test package per call, so the multi-package
+		// container carries exactly one index-aligned entry here (R4);
+		// aggregators (T018/T019) append per-package entries.
+		summary.SSADegradedDetails = []taxonomy.SSADegradedPackage{{
+			Package: testPkg.PkgPath,
+			Cause:   ssaCause,
+		}}
 	}
 	summary.SkippedTests = skippedTests
 	summary.SkippedTestNames = skippedTestNames

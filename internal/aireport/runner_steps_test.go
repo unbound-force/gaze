@@ -19,6 +19,8 @@ import (
 	"github.com/unbound-force/gaze/v2/internal/adapter"
 	"github.com/unbound-force/gaze/v2/internal/analysis"
 	"github.com/unbound-force/gaze/v2/internal/config"
+	"github.com/unbound-force/gaze/v2/internal/crap"
+	"github.com/unbound-force/gaze/v2/internal/provider/goprovider"
 	"github.com/unbound-force/gaze/v2/internal/quality"
 	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
@@ -100,6 +102,156 @@ func TestRunCRAPStep_WithCoverProfile(t *testing.T) {
 	}
 	if res.JSON == nil {
 		t.Error("expected non-nil JSON from runCRAPStep with pre-generated profile")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// buildCRAPStepOptions tests (spec 041, T019)
+// ---------------------------------------------------------------------------
+
+// fakeDetailerCC is a crap.ContractCoverageProvider test fake that also
+// implements goprovider.DegradedDetailer, letting buildCRAPStepOptions
+// tests pin the prebuild wiring without running the quality pipeline.
+type fakeDetailerCC struct {
+	buildCalls   int
+	degradedPkgs []string
+	details      []taxonomy.SSADegradedPackage
+	allDegraded  bool
+}
+
+func (f *fakeDetailerCC) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
+	f.buildCalls++
+	return nil, f.degradedPkgs, nil
+}
+
+func (f *fakeDetailerCC) DegradedDetails() []taxonomy.SSADegradedPackage {
+	return f.details
+}
+
+func (f *fakeDetailerCC) AllDegraded() bool {
+	return f.allDegraded
+}
+
+// fakePlainCC implements only crap.ContractCoverageProvider — the
+// passthrough shape whose Build must NOT be called during option
+// assembly.
+type fakePlainCC struct {
+	buildCalls int
+}
+
+func (f *fakePlainCC) Build(_ []string, _ string) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, error) {
+	f.buildCalls++
+	return nil, nil, nil
+}
+
+// Compile-time interface checks for the fakes.
+var (
+	_ crap.ContractCoverageProvider = (*fakeDetailerCC)(nil)
+	_ goprovider.DegradedDetailer   = (*fakeDetailerCC)(nil)
+)
+
+// TestBuildCRAPStepOptions_PrebuiltDegradedDetails pins the T019 wiring in
+// the report pipeline: the supplied provider is prebuilt exactly once, its
+// stashed SSA-degradation details land on opts.SSADegradedDetails and its
+// all-degraded derivation lands on opts.SSAAllDegraded (T025), and
+// Analyze receives the replay provider. Also pins the unchanged base
+// option fields carried over from the pre-extraction inline assembly.
+func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
+	wantDetails := []taxonomy.SSADegradedPackage{
+		{Package: "example.com/a", Cause: "ssa build failed: unsupported Go version"},
+		{Package: "example.com/b", Cause: "cannot import \"C\""},
+	}
+	provider := &fakeDetailerCC{
+		degradedPkgs: []string{"example.com/a", "example.com/b"},
+		details:      wantDetails,
+		allDegraded:  true,
+	}
+
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "cover.out", io.Discard, provider, true)
+
+	if !opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = false, want true (the flag the provider stashed)")
+	}
+
+	if len(opts.SSADegradedDetails) != len(wantDetails) {
+		t.Fatalf("opts.SSADegradedDetails = %+v, want %+v", opts.SSADegradedDetails, wantDetails)
+	}
+	for i, want := range wantDetails {
+		if opts.SSADegradedDetails[i] != want {
+			t.Errorf("opts.SSADegradedDetails[%d] = %+v, want %+v", i, opts.SSADegradedDetails[i], want)
+		}
+	}
+	if provider.buildCalls != 1 {
+		t.Errorf("provider Build calls = %d, want exactly 1 (prebuild; Analyze consumes the replay)", provider.buildCalls)
+	}
+	if _, ok := opts.ContractCoverageProvider.(*goprovider.PrebuiltContractCoverageProvider); !ok {
+		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.PrebuiltContractCoverageProvider", opts.ContractCoverageProvider)
+	}
+	if opts.CoverProfile != "cover.out" {
+		t.Errorf("opts.CoverProfile = %q, want cover.out", opts.CoverProfile)
+	}
+	if opts.ComplexityProvider == nil || opts.LineCoverageProvider == nil {
+		t.Error("expected non-nil complexity and line-coverage providers")
+	}
+}
+
+// TestBuildCRAPStepOptions_HealthyProviderNilDetails pins the healthy half
+// of the wiring: a provider whose Build stashes no details leaves
+// opts.SSADegradedDetails nil and opts.SSAAllDegraded false.
+func TestBuildCRAPStepOptions_HealthyProviderNilDetails(t *testing.T) {
+	provider := &fakeDetailerCC{}
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, false)
+	if opts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil on healthy build", opts.SSADegradedDetails)
+	}
+	if opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false on healthy build")
+	}
+	if provider.buildCalls != 1 {
+		t.Errorf("provider Build calls = %d, want 1", provider.buildCalls)
+	}
+	if _, ok := opts.ContractCoverageProvider.(*goprovider.PrebuiltContractCoverageProvider); !ok {
+		t.Errorf("opts.ContractCoverageProvider type = %T, want *goprovider.PrebuiltContractCoverageProvider", opts.ContractCoverageProvider)
+	}
+	if opts.CoverProfile != "" {
+		t.Errorf("opts.CoverProfile = %q, want empty", opts.CoverProfile)
+	}
+}
+
+// TestBuildCRAPStepOptions_NilProviderPassthrough pins the nil-provider
+// path: no provider is installed and no details are set, matching the
+// pre-T019 behavior for line-coverage-only CRAP reports.
+func TestBuildCRAPStepOptions_NilProviderPassthrough(t *testing.T) {
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, nil, true)
+	if opts.ContractCoverageProvider != nil {
+		t.Errorf("opts.ContractCoverageProvider = %T, want nil", opts.ContractCoverageProvider)
+	}
+	if opts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil", opts.SSADegradedDetails)
+	}
+	if opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false when no provider is installed")
+	}
+}
+
+// TestBuildCRAPStepOptions_NonDetailerProviderPassthrough pins the
+// passthrough shape: providers that do not implement DegradedDetailer
+// are installed unchanged with nil details and their Build is not called
+// during option assembly.
+func TestBuildCRAPStepOptions_NonDetailerProviderPassthrough(t *testing.T) {
+	provider := &fakePlainCC{}
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, true)
+	if same, ok := opts.ContractCoverageProvider.(*fakePlainCC); !ok || same != provider {
+		t.Errorf("opts.ContractCoverageProvider = %T, want the original provider passed through", opts.ContractCoverageProvider)
+	}
+	if opts.SSADegradedDetails != nil {
+		t.Errorf("opts.SSADegradedDetails = %+v, want nil for non-detailer passthrough", opts.SSADegradedDetails)
+	}
+	if opts.SSAAllDegraded {
+		t.Error("opts.SSAAllDegraded = true, want false for non-detailer passthrough")
+	}
+	if provider.buildCalls != 0 {
+		t.Errorf("provider Build calls = %d, want 0 (passthrough must not call Build)", provider.buildCalls)
 	}
 }
 
@@ -216,7 +368,7 @@ func fakeDepsSuccess() qualityPipelineDeps {
 
 func TestRunQualityForPackage_DI_Success(t *testing.T) {
 	deps := fakeDepsSuccess()
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports == nil {
 		t.Fatal("expected non-nil reports on success path")
 	}
@@ -236,7 +388,7 @@ func TestRunQualityForPackage_DI_AnalysisError(t *testing.T) {
 	deps.loadAndAnalyze = func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return nil, fmt.Errorf("analysis failed")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on analysis error, got %d", len(reports))
 	}
@@ -253,7 +405,7 @@ func TestRunQualityForPackage_DI_EmptyResults(t *testing.T) {
 	deps.loadAndAnalyze = func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return []taxonomy.AnalysisResult{}, nil
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on empty results, got %d", len(reports))
 	}
@@ -270,7 +422,7 @@ func TestRunQualityForPackage_DI_ClassifyError(t *testing.T) {
 	deps.classifyResults = func(_ []taxonomy.AnalysisResult, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 		return nil, fmt.Errorf("classify failed")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on classify error, got %d", len(reports))
 	}
@@ -287,7 +439,7 @@ func TestRunQualityForPackage_DI_LoadTestError(t *testing.T) {
 	deps.loadTestPkg = func(_ string) (*packages.Package, error) {
 		return nil, fmt.Errorf("no test package found")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on loadTestPkg error, got %d", len(reports))
 	}
@@ -304,7 +456,7 @@ func TestRunQualityForPackage_DI_AssessError(t *testing.T) {
 	deps.assess = func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
 		return nil, nil, fmt.Errorf("assess failed")
 	}
-	reports, degraded, skipped, _ := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports != nil {
 		t.Errorf("expected nil reports on assess error, got %d", len(reports))
 	}
@@ -323,22 +475,54 @@ func TestRunQualityForPackage_DI_SSADegraded(t *testing.T) {
 			TotalTests:              1,
 			AverageContractCoverage: 50,
 			SSADegraded:             true,
-			SkippedTests:            2,
-			SkippedTestNames:        []string{"TestSkipA", "TestSkipB"},
+			SSADegradedDetails: []taxonomy.SSADegradedPackage{{
+				Package: "fake/pkg",
+				Cause:   "simulated SSA build failure",
+			}},
+			SkippedTests:     2,
+			SkippedTestNames: []string{"TestSkipA", "TestSkipB"},
 		}, nil
 	}
-	reports, degraded, skipped, skippedNames := runQualityForPackage("fake/pkg", config.DefaultConfig(), nil, io.Discard, deps)
+	reports, degraded, detail, skipped, skippedNames := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
 	if reports == nil {
 		t.Fatal("expected non-nil reports on SSA degradation")
 	}
 	if degraded != "fake/pkg" {
 		t.Errorf("expected degraded=%q, got %q", "fake/pkg", degraded)
 	}
+	// T026: the degraded entry carries the cause quality.Assess captured,
+	// normalized to the analyzed package path for index alignment.
+	if detail.Package != "fake/pkg" {
+		t.Errorf("expected detail.Package=%q, got %q", "fake/pkg", detail.Package)
+	}
+	if detail.Cause != "simulated SSA build failure" {
+		t.Errorf("expected detail.Cause=%q, got %q", "simulated SSA build failure", detail.Cause)
+	}
 	if skipped != 2 {
 		t.Errorf("expected 2 skipped, got %d", skipped)
 	}
 	if len(skippedNames) != 2 {
 		t.Errorf("expected 2 skipped names, got %d", len(skippedNames))
+	}
+}
+
+// TestRunQualityForPackage_DI_SSADegradedNoCause pins the fallback when a
+// degraded summary carries no sanitized cause: the entry stays non-empty
+// with Cause "unknown" (contracts/cause-format.md; mirrors goprovider's
+// degradedDetail fallback).
+func TestRunQualityForPackage_DI_SSADegradedNoCause(t *testing.T) {
+	deps := fakeDepsSuccess()
+	deps.assess = func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
+		return []taxonomy.QualityReport{syntheticQualityReport("Foo")}, &taxonomy.PackageSummary{
+			SSADegraded: true,
+		}, nil
+	}
+	_, degraded, detail, _, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
+	if degraded != "fake/pkg" {
+		t.Errorf("expected degraded=%q, got %q", "fake/pkg", degraded)
+	}
+	if detail.Package != "fake/pkg" || detail.Cause != unknownDegradedCause {
+		t.Errorf("expected detail={%s, %s}, got %+v", "fake/pkg", unknownDegradedCause, detail)
 	}
 }
 
@@ -360,6 +544,27 @@ func TestRunQualityStep_DI_SinglePackage(t *testing.T) {
 	}
 	if result.SSADegraded {
 		t.Error("expected SSADegraded=false")
+	}
+	if result.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false on a healthy package")
+	}
+	// Healthy runs are byte-identical: neither new degraded field may
+	// appear in the quality JSON (contracts/degraded-json.md).
+	var out struct {
+		Summary *taxonomy.PackageSummary `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(result.JSON, &out); err != nil {
+		t.Fatalf("unmarshalling quality JSON: %v", err)
+	}
+	if out.Summary == nil {
+		t.Fatal("expected non-nil summary in quality JSON")
+	}
+	if out.Summary.SSAAllDegraded {
+		t.Error("expected quality JSON summary without ssa_all_degraded")
+	}
+	if out.Summary.SSADegradedDetails != nil {
+		t.Errorf("expected quality JSON summary without ssa_degraded_details, got %+v",
+			out.Summary.SSADegradedDetails)
 	}
 }
 
@@ -420,6 +625,10 @@ func TestRunQualityStep_DI_SSADegradation(t *testing.T) {
 			TotalTests:              1,
 			AverageContractCoverage: 50,
 			SSADegraded:             true,
+			SSADegradedDetails: []taxonomy.SSADegradedPackage{{
+				Package: "fake/pkg",
+				Cause:   "simulated SSA build failure",
+			}},
 		}, nil
 	}
 	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", io.Discard, deps)
@@ -431,6 +640,94 @@ func TestRunQualityStep_DI_SSADegradation(t *testing.T) {
 	}
 	if len(result.SSADegradedPackages) != 1 || result.SSADegradedPackages[0] != "fake/pkg" {
 		t.Errorf("expected SSADegradedPackages=[fake/pkg], got %v", result.SSADegradedPackages)
+	}
+	// T026: aggregated details are index-aligned with the packages list.
+	if len(result.SSADegradedDetails) != 1 ||
+		result.SSADegradedDetails[0] != (taxonomy.SSADegradedPackage{Package: "fake/pkg", Cause: "simulated SSA build failure"}) {
+		t.Errorf("expected SSADegradedDetails=[{fake/pkg simulated SSA build failure}], got %+v",
+			result.SSADegradedDetails)
+	}
+	// T026: the only attempted package degraded → all-degraded.
+	if !result.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=true when the only attempted package degraded")
+	}
+	// T026: the derivation must land before the JSON capture so the
+	// quality JSON carries the flag and details (contracts/degraded-json.md).
+	var out struct {
+		Summary *taxonomy.PackageSummary `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(result.JSON, &out); err != nil {
+		t.Fatalf("unmarshalling quality JSON: %v", err)
+	}
+	if out.Summary == nil {
+		t.Fatal("expected non-nil summary in quality JSON")
+	}
+	if !out.Summary.SSAAllDegraded {
+		t.Error("expected quality JSON summary ssa_all_degraded=true")
+	}
+	if len(out.Summary.SSADegradedDetails) != 1 || out.Summary.SSADegradedDetails[0].Cause != "simulated SSA build failure" {
+		t.Errorf("expected quality JSON summary ssa_degraded_details with cause, got %+v",
+			out.Summary.SSADegradedDetails)
+	}
+}
+
+// TestRunQualityStep_DI_SSAPartialDegradation pins the T026 derivation's
+// negative case (contracts/all-degraded.md): one degraded package of two
+// attempted keeps SSAAllDegraded false and out of the quality JSON, while
+// the per-package details still flow.
+func TestRunQualityStep_DI_SSAPartialDegradation(t *testing.T) {
+	deps := fakeDepsSuccess()
+	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
+		return []string{"fake/pkg1", "fake/pkg2"}, nil
+	}
+	deps.loadTestPkg = func(pkgPath string) (*packages.Package, error) {
+		return &packages.Package{Name: pkgPath, PkgPath: pkgPath}, nil
+	}
+	deps.assess = func(_ []taxonomy.AnalysisResult, testPkg *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
+		summary := &taxonomy.PackageSummary{
+			TotalTests:              1,
+			AverageContractCoverage: 50,
+		}
+		if testPkg.PkgPath == "fake/pkg1" {
+			summary.SSADegraded = true
+			summary.SSADegradedDetails = []taxonomy.SSADegradedPackage{{
+				Package: testPkg.PkgPath,
+				Cause:   "simulated SSA build failure",
+			}}
+		}
+		return []taxonomy.QualityReport{syntheticQualityReport("Foo")}, summary, nil
+	}
+	result, err := runQualityStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.SSADegraded {
+		t.Error("expected SSADegraded=true")
+	}
+	if len(result.SSADegradedPackages) != 1 || result.SSADegradedPackages[0] != "fake/pkg1" {
+		t.Errorf("expected SSADegradedPackages=[fake/pkg1], got %v", result.SSADegradedPackages)
+	}
+	if len(result.SSADegradedDetails) != 1 || result.SSADegradedDetails[0].Package != "fake/pkg1" {
+		t.Errorf("expected one detail for fake/pkg1, got %+v", result.SSADegradedDetails)
+	}
+	if result.SSAAllDegraded {
+		t.Error("expected SSAAllDegraded=false when only 1 of 2 attempted packages degraded")
+	}
+	var out struct {
+		Summary *taxonomy.PackageSummary `json:"quality_summary"`
+	}
+	if err := json.Unmarshal(result.JSON, &out); err != nil {
+		t.Fatalf("unmarshalling quality JSON: %v", err)
+	}
+	if out.Summary == nil {
+		t.Fatal("expected non-nil summary in quality JSON")
+	}
+	if out.Summary.SSAAllDegraded {
+		t.Error("expected quality JSON summary ssa_all_degraded absent (false)")
+	}
+	if len(out.Summary.SSADegradedDetails) != 1 || out.Summary.SSADegradedDetails[0].Package != "fake/pkg1" {
+		t.Errorf("expected quality JSON summary ssa_degraded_details for fake/pkg1, got %+v",
+			out.Summary.SSADegradedDetails)
 	}
 }
 

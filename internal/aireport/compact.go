@@ -26,15 +26,17 @@ type compactPayload struct {
 // compactSummary mirrors ReportSummary with JSON tags so it appears in
 // the compact payload output.
 type compactSummary struct {
-	CRAPload            *int     `json:"crapload,omitempty"`
-	GazeCRAPload        *int     `json:"gaze_crapload,omitempty"`
-	AvgContractCoverage *int     `json:"avg_contract_coverage,omitempty"`
-	SSADegraded         bool     `json:"ssa_degraded"`
-	SSADegradedPackages []string `json:"ssa_degraded_packages"`
-	Contractual         int      `json:"contractual"`
-	Ambiguous           int      `json:"ambiguous"`
-	Incidental          int      `json:"incidental"`
-	SkippedTests        int      `json:"skipped_tests"`
+	CRAPload            *int                          `json:"crapload,omitempty"`
+	GazeCRAPload        *int                          `json:"gaze_crapload,omitempty"`
+	AvgContractCoverage *int                          `json:"avg_contract_coverage,omitempty"`
+	SSADegraded         bool                          `json:"ssa_degraded"`
+	SSADegradedPackages []string                      `json:"ssa_degraded_packages"`
+	SSADegradedDetails  []taxonomy.SSADegradedPackage `json:"ssa_degraded_details,omitempty"`
+	SSAAllDegraded      bool                          `json:"ssa_all_degraded,omitempty"`
+	Contractual         int                           `json:"contractual"`
+	Ambiguous           int                           `json:"ambiguous"`
+	Incidental          int                           `json:"incidental"`
+	SkippedTests        int                           `json:"skipped_tests"`
 }
 
 // compactDocscanEntry retains only the path and priority from a
@@ -163,6 +165,8 @@ func (p *ReportPayload) CompactForAI() ([]byte, error) {
 			AvgContractCoverage: p.Summary.AvgContractCoverage,
 			SSADegraded:         p.Summary.SSADegraded,
 			SSADegradedPackages: p.Summary.SSADegradedPackages,
+			SSADegradedDetails:  p.Summary.SSADegradedDetails,
+			SSAAllDegraded:      p.Summary.SSAAllDegraded,
 			Contractual:         p.Summary.Contractual,
 			Ambiguous:           p.Summary.Ambiguous,
 			Incidental:          p.Summary.Incidental,

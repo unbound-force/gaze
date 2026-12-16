@@ -8,6 +8,8 @@
 // a given threshold (default 15).
 package crap
 
+import "github.com/unbound-force/gaze/v2/internal/taxonomy"
+
 // Score holds the CRAP score for a single function.
 type Score struct {
 	// Package is the Go package name.
@@ -148,6 +150,31 @@ type Summary struct {
 	// are based on a subset of analyzed functions. Consumers should
 	// caveat the metrics accordingly.
 	SSADegradedPackages []string `json:"ssa_degraded_packages,omitempty"`
+
+	// SSADegradedDetails is the cause-bearing, index-aligned companion
+	// of SSADegradedPackages: both lists carry the same package at
+	// position i, and the detail entry at i adds that package's
+	// degradation cause (see taxonomy.SSADegradedPackage). Populated
+	// together with SSADegradedPackages and present only when at
+	// least one package degraded; omitted otherwise. Consumers that
+	// read only SSADegradedPackages keep working.
+	SSADegradedDetails []taxonomy.SSADegradedPackage `json:"ssa_degraded_details,omitempty"`
+
+	// SSAAllDegraded is true when SSA construction failed for every
+	// analyzed package in the run, signalling a tooling limitation
+	// rather than a coverage gap. Present only when true; a clean
+	// run or a partially degraded run omits the field entirely.
+	//
+	// It is deliberately a plain bool with omitempty, not *bool
+	// (per the human-approved spec-review advisory): omitempty on a
+	// *bool that is only ever nil-or-&true is byte-identical on the
+	// wire to omitempty on this plain bool (false omitted, true
+	// emitted), so the pointer would buy no extra signal and would
+	// create an API duality consumers must handle (*bool here vs
+	// bool in taxonomy.PackageSummary). The wire contract "present
+	// only when true" (specs/041-ssa-go127-degradation/contracts/
+	// degraded-json.md) is satisfied exactly.
+	SSAAllDegraded bool `json:"ssa_all_degraded,omitempty"`
 
 	// CognitiveComplexityTotal is the sum of cognitive complexity
 	// across all functions. Nil when cognitive complexity was not

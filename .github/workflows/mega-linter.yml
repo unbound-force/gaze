@@ -44,10 +44,28 @@ jobs:
 
       - name: MegaLinter
         id: ml
-        uses: oxsecurity/megalinter/flavors/go@42bb470545e359597e7f12156947c436e4e3fb9a  # v9.3.0
+        # v9.3.0 ships golangci-lint 2.7.2 built with go1.25, which refuses
+        # to load this module's go 1.27.5 config. v10.2.0 ships
+        # golangci-lint 2.15.0 built with go1.27, which loads the config —
+        # but the image's runtime go is 1.26.10 (Alpine apk) with
+        # GOTOOLCHAIN=local compiled in, so go/packages still cannot load
+        # the go 1.27.5 module ("go.mod requires go >= 1.27.5"). The
+        # GOTOOLCHAIN: auto env below fixes that: the runner forwards step
+        # env into the container, the env var overrides the compiled
+        # default, and go switches to the toolchain pinned in go.mod.
+        # Verified inside ghcr.io/oxsecurity/megalinter-go:v10.2.0 against
+        # this module: without the override, golangci-lint exits 3 with
+        # that exact error; with it, exit 0 and "0 issues."
+        # v10 also removed REPOSITORY_GITLEAKS; .mega-linter.yml enables
+        # REPOSITORY_BETTERLEAKS in its place.
+        uses: oxsecurity/megalinter/flavors/go@f2fe8c1cba37091848df3e524066c8c23ef353ed  # v10.2.0
         env:
           VALIDATE_ALL_CODEBASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Forward go past the container's 1.26.10 runtime toolchain (see
+          # the comment above); pinned by
+          # TestCIWorkflow_MegaLinterGoToolchainForwarding.
+          GOTOOLCHAIN: auto
 
       - name: Archive production artifacts
         if: success() || failure()

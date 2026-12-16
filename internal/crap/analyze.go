@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/unbound-force/gaze/v2/internal/pathglob"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // Options configures CRAP analysis.
@@ -58,6 +59,26 @@ type Options struct {
 	// functions exceeding the cognitive complexity gate. When 0, the
 	// exceeded count is not tracked. Default: 0.
 	CognitiveComplexityThreshold int
+
+	// SSADegradedDetails is the cause-bearing input destined for
+	// Summary.SSADegradedDetails: each entry pairs a degraded
+	// package with its underlying cause (see
+	// taxonomy.SSADegradedPackage) and is index-aligned with the
+	// package paths surfaced as Summary.SSADegradedPackages.
+	// Populated by callers whose contract coverage pipeline observed
+	// per-package SSA degradation; empty means no cause data, and
+	// the summary still reports degraded package names alone.
+	SSADegradedDetails []taxonomy.SSADegradedPackage
+
+	// SSAAllDegraded is the all-degraded input flag destined for
+	// Summary.SSAAllDegraded: true when SSA construction failed for
+	// every analyzed package in the run, signalling a tooling
+	// limitation rather than a coverage gap. Deliberately a plain
+	// bool, not *bool, per the human-approved spec-review advisory
+	// (single nullability contract, mirroring Summary.SSAAllDegraded):
+	// the zero value false means "not all degraded or unknown", so an
+	// unset Options never fabricates the flag.
+	SSAAllDegraded bool
 
 	// Exclude is a list of glob patterns (package pathglob syntax),
 	// relative to the module root. Scores whose file matches any
@@ -550,6 +571,63 @@ func isGeneratedFile(path string) bool {
 	return false
 }
 
+// unknownDegradedCause is the synthesized cause for a degraded package
+// whose cause was never captured — a ContractCoverageProvider
+// implementing only the base interface reports degraded package names
+// without cause-bearing details. It mirrors goprovider's
+// unknownDegradedCause and quality's sanitize fallback
+// (contracts/cause-format.md rule 5): the cause segment is always
+// present, at least "unknown".
+const unknownDegradedCause = "unknown"
+
+// alignDegradedDetails returns the cause-bearing companion of
+// ssaDegradedPkgs, derived from details and index-aligned to the
+// packages list (specs/041-ssa-go127-degradation/data-model.md §6):
+// the result carries the same package at position i and the same
+// cardinality as ssaDegradedPkgs.
+//
+// The packages list is the alignment authority — the deterministic
+// repair rules for every input shape:
+//
+//   - the cause is taken from details[i] verbatim — causes were
+//     sanitized once at capture (T017/T018) and are never re-sanitized
+//     here (single-sanitization rule, contracts/cause-format.md) —
+//     while the package always comes from ssaDegradedPkgs[i]: a
+//     details[i] whose Package disagrees with the authority list can
+//     never reach the result.
+//   - details entries past len(ssaDegradedPkgs) (malformed input:
+//     details longer than packages) are dropped, truncating details to
+//     the packages length.
+//   - packages without a details entry (details shorter than packages,
+//     or empty — a provider implementing only the base
+//     ContractCoverageProvider interface) get a synthesized entry
+//     carrying the package name and Cause unknownDegradedCause, so the
+//     dual-field contract never breaks.
+//
+// The result is nil when ssaDegradedPkgs is empty: a healthy run never
+// reports degraded details, regardless of what details carries.
+func alignDegradedDetails(ssaDegradedPkgs []string, details []taxonomy.SSADegradedPackage) []taxonomy.SSADegradedPackage {
+	if len(ssaDegradedPkgs) == 0 {
+		return nil
+	}
+	aligned := make([]taxonomy.SSADegradedPackage, len(ssaDegradedPkgs))
+	for i, pkg := range ssaDegradedPkgs {
+		if i < len(details) {
+			// The packages list is the alignment authority
+			// (data-model.md §6): the cause is taken from
+			// details[i], but the package always comes from
+			// ssaDegradedPkgs[i] — every renderer composes
+			// "<package>: <cause>" from pkgs[i] + details[i].Cause,
+			// so a details[i].Package that disagrees with the
+			// authority list must never reach the result.
+			aligned[i] = taxonomy.SSADegradedPackage{Package: pkg, Cause: details[i].Cause}
+			continue
+		}
+		aligned[i] = taxonomy.SSADegradedPackage{Package: pkg, Cause: unknownDegradedCause}
+	}
+	return aligned
+}
+
 // buildSummary computes aggregate statistics from the scores.
 func buildSummary(scores []Score, opts Options, ssaDegradedPkgs []string) Summary {
 	if len(scores) == 0 {
@@ -673,6 +751,13 @@ func buildSummary(scores []Score, opts Options, ssaDegradedPkgs []string) Summar
 
 	if len(ssaDegradedPkgs) > 0 {
 		summary.SSADegradedPackages = ssaDegradedPkgs
+		summary.SSADegradedDetails = alignDegradedDetails(ssaDegradedPkgs, opts.SSADegradedDetails)
+		// Spec 041 T025: propagate the all-degraded derivation the
+		// provider computed (every attempted package degraded). Gated
+		// on a non-empty degraded list — the formula's first clause —
+		// so a miswired caller that sets Options.SSAAllDegraded
+		// without any degraded package cannot fabricate the flag.
+		summary.SSAAllDegraded = opts.SSAAllDegraded
 	}
 
 	if hasGazeCRAP {

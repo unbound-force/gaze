@@ -7,11 +7,13 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
 
 	"github.com/unbound-force/gaze/v2/internal/report"
+	"github.com/unbound-force/gaze/v2/internal/taxonomy"
 )
 
 // WriteJSON writes the CRAP report as formatted JSON to w.
@@ -128,18 +130,138 @@ func writeQuadrantSection(w io.Writer, counts map[Quadrant]int, styles report.St
 	}
 }
 
+// Text-report width constraint for the SSA diagnostics section: report
+// output must fit 80-column terminals (repo convention). Columns are
+// counted in runes — the closest stdlib approximation of display width
+// (e.g. the "…" truncation marker is one column).
+const ssaDiagMaxCols = 80
+
+// Row prefixes for the degraded-packages list: ssaDiagRowPrefix starts
+// each entry, ssaDiagRowIndent aligns wrapped continuations under the
+// package name.
+const (
+	ssaDiagRowPrefix = "    - "
+	ssaDiagRowIndent = "      "
+)
+
+// writeSSADiagnosticsRow writes one degraded-package row to w at the
+// section's fixed geometry: ssaDiagRowPrefix starts the entry,
+// continuations align under the package name (ssaDiagRowIndent), and
+// the row wraps at ssaDiagMaxCols columns (spec 041 T021).
+func writeSSADiagnosticsRow(w io.Writer, text string) {
+	writeWrappedRow(w, ssaDiagRowPrefix, ssaDiagRowIndent, text, ssaDiagMaxCols)
+}
+
+// writeWrappedRow writes text to w with prefix on the first physical
+// line and indent on each continuation line, wrapping at maxCols
+// display columns. Columns are counted in runes — the closest
+// stdlib approximation of terminal width (the "…" truncation marker is
+// one column). Breaks prefer the rightmost space in the window; the
+// space is consumed as the line break. A window without a usable space
+// hard-breaks at the column limit so no information is silently
+// dropped. An empty text still emits the prefix line so the visible
+// row count matches the section header's package count.
+func writeWrappedRow(w io.Writer, prefix, indent, text string, maxCols int) {
+	runes := []rune(text)
+	if len(runes) == 0 {
+		_, _ = fmt.Fprintf(w, "%s\n", prefix)
+		return
+	}
+	pos := 0
+	for pos < len(runes) {
+		width := maxCols - utf8.RuneCountInString(prefix)
+		if width < 1 {
+			// Defensive: a prefix at least as wide as the limit must
+			// still make progress.
+			width = 1
+		}
+		end := pos + width
+		if end >= len(runes) {
+			_, _ = fmt.Fprintf(w, "%s%s\n", prefix, string(runes[pos:]))
+			return
+		}
+		// Rightmost space strictly inside the window gives the
+		// cleanest break.
+		brk := -1
+		for j := end - 1; j > pos; j-- {
+			if runes[j] == ' ' {
+				brk = j
+				break
+			}
+		}
+		if brk > pos {
+			_, _ = fmt.Fprintf(w, "%s%s\n", prefix, string(runes[pos:brk]))
+			pos = brk + 1
+		} else {
+			// No space in the window: hard-break at the column limit.
+			_, _ = fmt.Fprintf(w, "%s%s\n", prefix, string(runes[pos:end]))
+			pos = end
+		}
+		prefix = indent
+	}
+}
+
 // writeSSADiagnostics writes an SSA degradation warning when
-// packages had SSA construction failures.
-func writeSSADiagnostics(w io.Writer, degradedPkgs []string, styles report.Styles) {
+// packages had SSA construction failures. Each row pairs the package
+// with its sanitized degradation cause as "<package>: <cause>"
+// (specs/041-ssa-go127-degradation/contracts/cause-format.md, FR-005);
+// a cause-less entry — details absent, misaligned with the packages
+// list, or empty — falls back to the package name alone, never a
+// dangling ": ". Rows wrap at 80 columns (writeSSADiagnosticsRow).
+func writeSSADiagnostics(w io.Writer, degradedPkgs []string, details []taxonomy.SSADegradedPackage, styles report.Styles) {
 	if len(degradedPkgs) == 0 {
 		return
 	}
 	_, _ = fmt.Fprintln(w)
 	_, _ = fmt.Fprintf(w, "  ⚠ SSA construction failed for %d package(s):\n", len(degradedPkgs))
-	for _, pkg := range degradedPkgs {
-		_, _ = fmt.Fprintf(w, "    - %s\n", pkg)
+	for i, pkg := range degradedPkgs {
+		cause := ""
+		if i < len(details) {
+			cause = details[i].Cause
+		}
+		row := pkg
+		if cause != "" {
+			row = pkg + ": " + cause
+		}
+		writeSSADiagnosticsRow(w, row)
 	}
 	_, _ = fmt.Fprintln(w, styles.Muted.Render("  Contract coverage and GazeCRAP metrics are partial."))
+}
+
+// Row geometry for the all-degraded header notice (spec 041 T027):
+// allDegradedPrefix starts the notice with the ⚠ marker at the same
+// indent as the per-package section header, and allDegradedIndent
+// aligns wrapped continuations under the notice text.
+const (
+	allDegradedPrefix = "  ⚠ "
+	allDegradedIndent = "    "
+)
+
+// allDegradedNotice is the contractually fixed all-degraded wording
+// (specs/041-ssa-go127-degradation/contracts/all-degraded.md, FR-008).
+// It states all three required points — SSA is degraded in all
+// packages, contract coverage and GazeCRAP are unavailable, and the
+// reason is a tooling limitation, not a coverage gap — so it is a
+// constant rather than call-site prose: the exact phrasing is the
+// contract, and variations that drop any point violate FR-008.
+const allDegradedNotice = "SSA analysis degraded in all packages — contract coverage and GazeCRAP are unavailable due to a tooling limitation, not a coverage gap."
+
+// writeAllDegradedHeader writes the header-level tooling-limitation
+// notice immediately before the summary section when SSA construction
+// failed for every analyzed package (specs/041-ssa-go127-degradation/
+// contracts/all-degraded.md, FR-008). The notice is the distinct
+// header-level flag; the per-package list with causes keeps rendering
+// in writeSSADiagnostics in its existing position after the summary.
+// Nothing is emitted when allDegraded is false (FR-010) — not even the
+// leading blank line — so partial, healthy, and external-analyzer runs
+// keep byte-identical output. Like every text-report row, the notice
+// wraps at ssaDiagMaxCols columns.
+func writeAllDegradedHeader(w io.Writer, allDegraded bool) {
+	if !allDegraded {
+		return
+	}
+	_, _ = fmt.Fprintln(w)
+	writeWrappedRow(w, allDegradedPrefix, allDegradedIndent, allDegradedNotice, ssaDiagMaxCols)
 }
 
 // writeRemediationSection writes the remediation breakdown section
@@ -211,8 +333,9 @@ func WriteText(w io.Writer, rpt *Report) error {
 
 	threshold := rpt.Summary.CRAPThreshold
 	writeScoreTable(w, sorted, threshold, styles)
+	writeAllDegradedHeader(w, rpt.Summary.SSAAllDegraded)
 	writeSummarySection(w, rpt.Summary, styles)
-	writeSSADiagnostics(w, rpt.Summary.SSADegradedPackages, styles)
+	writeSSADiagnostics(w, rpt.Summary.SSADegradedPackages, rpt.Summary.SSADegradedDetails, styles)
 	writeQuadrantSection(w, rpt.Summary.QuadrantCounts, styles)
 	writeRemediationSection(w, rpt.Summary.FixStrategyCounts, styles)
 	writeWorstSection(w, rpt.Summary.WorstCRAP, threshold, styles)
