@@ -34,7 +34,7 @@ grep 'go-version' .github/workflows/test.yml
 Use a Go 1.27 fixture (a minimal module with
 `go 1.27.5` and at least one function that previously
 triggered degradation — the plan's Phase 0 fixture or the
-`gh-hud` reproduction).
+downstream consumer reproduction).
 
 ```bash
 # From the fixture directory (go 1.27.5 module):

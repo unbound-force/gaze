@@ -83,7 +83,7 @@ Renderers that display gap rows today:
 - Reordering single-target reports' gaps beyond what determinism
   requires (their order is already stable given identical analyzer
   input and stays as-is).
-- Editing epic #449's body (gh-hud owns progress reporting).
+- Editing epic #449's body (automation owns progress reporting).
 
 ## Decisions
 

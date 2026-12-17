@@ -359,7 +359,8 @@ func TestRenderCIWorkflowTemplate_YAMLStructure(t *testing.T) {
 	// command, and the comment-only threshold lines.
 	rawChecks := []string{
 		"actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
-		"actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff",
+		"actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5",
+		"check-latest: true",
 		"actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
 		"go test -race -count=1 -short -coverprofile=coverage.out ./...",
 		"# max-crapload: <N>",

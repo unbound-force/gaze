@@ -15,8 +15,8 @@ import (
 
 // These tests pin the chore-PR skip wiring: a `scope` job in both CI
 // workflows calls jflowers/ship's pr-scope.yml, which outputs
-// code == 'false' only for Dewey learnings PRs and gh-hud toolkit
-// rollouts; the heavy jobs gate on it, and ci-ok aggregates the gated
+// code == 'false' only for Dewey learnings PRs and toolkit
+// rollout PRs; the heavy jobs gate on it, and ci-ok aggregates the gated
 // jobs into the one check branch protection requires. The classifier
 // itself is ship's, and ship tests it.
 
