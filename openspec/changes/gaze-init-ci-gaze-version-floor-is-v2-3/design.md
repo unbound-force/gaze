@@ -61,7 +61,7 @@ synthetic script repos — no external services).
   design).
 - The Go-native quality path (`internal/quality/quality.go`) — a
   different code path, unaffected.
-- Editing the epic (#449) body; gh-hud tracks progress there.
+- Editing the epic (#449) body; automation tracks progress there.
 - Enforcing per-input floors (e.g., a future input shipping in v2.9.0):
   one analyzer floor covers the five inputs, which shipped atomically
   in one release. A future input addition raises the analyzer floor.
