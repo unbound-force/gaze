@@ -57,7 +57,7 @@ cd gaze
 go build -o gaze ./cmd/gaze
 ```
 
-Requires Go 1.25.0 or later. For platform notes and verification steps, see [Installation](docs/getting-started/installation.md).
+Requires Go 1.27.5 or later. With `GOTOOLCHAIN=auto` (the Go default), an older `go` binary forwards to the required toolchain automatically. For platform notes and verification steps, see [Installation](docs/getting-started/installation.md).
 
 ### macOS Code Signing
 

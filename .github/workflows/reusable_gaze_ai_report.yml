@@ -78,7 +78,7 @@ on:
         # Keep equal to the release tag that ships this file, so callers
         # pinned to @vX.Y.Z run that same release by default. Enforced at
         # release time by .github/scripts/validate-ai-report-default.sh.
-        default: "v2.8.0"
+        default: "v2.9.0"
         type: string
       build-from-source:
         description: "Build gaze from the checked-out tree instead of installing gaze-version. For the gaze repository's own dogfood job only; fails on any other module."
@@ -88,7 +88,7 @@ on:
       go-version:
         description: "Go toolchain version for setup-go."
         required: false
-        default: "1.25"
+        default: "1.27"
         type: string
       analyzer:
         description: "External analyzer binary to use (e.g. gaze-analyzer-typescript). When empty, Go-native analysis is used."
@@ -146,9 +146,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
+          # setup-go v7 sets GOTOOLCHAIN=local, so a cached older patch
+          # cannot forward to a newer go.mod floor; resolve the newest patch.
+          check-latest: true
 
       - name: Set up Node
         if: inputs.node-version != ''

@@ -15,8 +15,8 @@ import (
 
 // These tests pin the chore-PR skip wiring: a `scope` job in both CI
 // workflows calls jflowers/ship's pr-scope.yml, which outputs
-// code == 'false' only for Dewey learnings PRs and gh-hud toolkit
-// rollouts; the heavy jobs gate on it, and ci-ok aggregates the gated
+// code == 'false' only for Dewey learnings PRs and toolkit
+// rollout PRs; the heavy jobs gate on it, and ci-ok aggregates the gated
 // jobs into the one check branch protection requires. The classifier
 // itself is ship's, and ship tests it.
 
@@ -303,10 +303,10 @@ func TestCIWorkflow_CIOKTruthTable(t *testing.T) {
 	}
 }
 
-// Chore PRs skip MegaLinter and with it gitleaks, so the gitleaks job
-// scans their commits instead: it runs only when scope says the PR is a
-// chore, verifies the pinned download checksum, scans base..head, and
-// is aggregated by ci-ok so a found secret fails CI OK.
+// Chore PRs skip MegaLinter and its secret scan (betterleaks), so the
+// gitleaks job scans their commits instead: it runs only when scope
+// says the PR is a chore, verifies the pinned download checksum, scans
+// base..head, and is aggregated by ci-ok so a found secret fails CI OK.
 func TestCIWorkflow_GitleaksScansChorePRs(t *testing.T) {
 	wf := loadCIWorkflow(t, "test.yml")
 	job, ok := wf.Jobs["gitleaks"]
@@ -340,6 +340,36 @@ func TestCIWorkflow_GitleaksScansChorePRs(t *testing.T) {
 	}
 	if ciOK := wf.Jobs["ci-ok"]; !ciNeedsJob(ciOK, "gitleaks") {
 		t.Errorf("test.yml ci-ok needs = %v, must include gitleaks so a found secret fails CI OK", ciOK.Needs)
+	}
+}
+
+// The MegaLinter container (ghcr.io/oxsecurity/megalinter-go:v10.2.0)
+// ships go 1.26.10 as its runtime toolchain (Alpine apk) with
+// GOTOOLCHAIN=local compiled in, so golangci-lint's go/packages cannot
+// load this module's go 1.27.5 directive. The MegaLinter step forwards
+// GOTOOLCHAIN=auto into the container — the runner passes step env to
+// docker run, and the env var overrides the compiled default — letting
+// go switch to the toolchain pinned in go.mod. Verified inside the
+// pinned image: without the env var, golangci-lint fails with "go.mod
+// requires go >= 1.27.5 (running go 1.26.10; GOTOOLCHAIN=local)";
+// with it, exit 0 and "0 issues."
+func TestCIWorkflow_MegaLinterGoToolchainForwarding(t *testing.T) {
+	job, ok := loadCIWorkflow(t, "mega-linter.yml").Jobs["megalinter"]
+	if !ok {
+		t.Fatal("mega-linter.yml must contain the megalinter job")
+	}
+	var step ciStep
+	found := false
+	for _, s := range job.Steps {
+		if s.ID == "ml" {
+			step, found = s, true
+		}
+	}
+	if !found {
+		t.Fatal(`mega-linter.yml megalinter job must contain the MegaLinter step with id "ml"`)
+	}
+	if got := step.Env["GOTOOLCHAIN"]; got != "auto" {
+		t.Errorf("MegaLinter step env GOTOOLCHAIN = %q, want %q — without it the container's go 1.26.10 (GOTOOLCHAIN=local) cannot load the go 1.27.5 module", got, "auto")
 	}
 }
 
@@ -469,7 +499,7 @@ func TestCIWorkflow_ReusableExternalAnalyzerInputs(t *testing.T) {
 		{name: "coverage-artifact", wantType: "string", wantRequired: true},
 		{name: "coverprofile", wantType: "string", wantDefault: "coverage.out"},
 		{name: "opencode-version", wantType: "string", wantDefault: "1.19.0"},
-		{name: "go-version", wantType: "string", wantDefault: "1.25"},
+		{name: "go-version", wantType: "string", wantDefault: "1.27"},
 		{name: "build-from-source", wantType: "boolean", wantDefault: "false"},
 		{name: "gaze-version", wantType: "string"},
 		{name: "model", wantType: "string"},

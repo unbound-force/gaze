@@ -459,6 +459,14 @@ func runCRAPInto(payload *ReportPayload, patterns []string, moduleDir, coverProf
 		payload.Summary.SSADegraded = true
 		payload.Summary.SSADegradedPackages = append(
 			payload.Summary.SSADegradedPackages, crapRes.SSADegradedPackages...)
+		payload.Summary.SSADegradedDetails = append(
+			payload.Summary.SSADegradedDetails, crapRes.SSADegradedDetails...)
+		// Spec 041 T026: the CRAP step runs first, so its all-degraded
+		// derivation (from crap.Summary, T025) seeds the payload flag.
+		// The prebuild attempts a superset of the quality step's
+		// post-exclude packages, so this flag already covers the union
+		// of attempted packages.
+		payload.Summary.SSAAllDegraded = crapRes.SSAAllDegraded
 	}
 }
 
@@ -478,6 +486,23 @@ func runQualityInto(payload *ReportPayload, patterns []string, moduleDir string,
 	payload.Summary.SSADegraded = payload.Summary.SSADegraded || qualRes.SSADegraded
 	payload.Summary.SSADegradedPackages = append(
 		payload.Summary.SSADegradedPackages, qualRes.SSADegradedPackages...)
+	payload.Summary.SSADegradedDetails = append(
+		payload.Summary.SSADegradedDetails, qualRes.SSADegradedDetails...)
+	// Spec 041 T026: when the CRAP section ran, the flag it seeded from
+	// crap.Summary (T025) stands — the CRAP prebuild attempted a superset
+	// of this step's post-exclude packages, so that flag already covers
+	// the union of attempted sets, and re-deriving from the quality subset
+	// would over-flag the exclude-split scenario (every post-exclude
+	// package degraded while the prebuild observed a healthy excluded
+	// package), violating contracts/all-degraded.md. When the CRAP section
+	// was not selected, this step's attempted set is the run's only
+	// SSA-degradation view, so its derivation stands alone. When the CRAP
+	// section failed, its packages' SSA status is unknown and the
+	// all-degraded claim cannot be made — the flag stays false and the
+	// CRAP section's error callout carries that failure.
+	if payload.CRAP == nil && payload.Errors.CRAP == nil {
+		payload.Summary.SSAAllDegraded = qualRes.SSAAllDegraded
+	}
 }
 
 // runClassifyInto runs the classification step and records its results.

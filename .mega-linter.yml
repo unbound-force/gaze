@@ -7,7 +7,9 @@ ENABLE_LINTERS:
   - GO_GOLANGCI_LINT
   - MARKDOWN_MARKDOWNLINT
   - YAML_YAMLLINT
-  - REPOSITORY_GITLEAKS
+  # MegaLinter v10 removed REPOSITORY_GITLEAKS; betterleaks (by the
+  # gitleaks author) reads .gitleaks.toml/.gitleaksignore unchanged.
+  - REPOSITORY_BETTERLEAKS
   - REPOSITORY_GIT_DIFF
 
 # Exclude spec templates, opencode config, and testdata from linting
@@ -30,7 +32,7 @@ FILTER_REGEX_EXCLUDE: '(\.specify/templates/|\.opencode/|testdata/)'
 MARKDOWN_MARKDOWNLINT_FILTER_REGEX_EXCLUDE: '(\.specify/|\.opencode/|specs/|\.uf/|openspec/changes/|internal/scaffold/assets/|internal/aireport/assets/|openspec/schemas/)'
 
 # Markdownlint gate is blocking (design D3, openspec change
-# reduce-markdownlint-noise-from-generated): MegaLinter v9.3.0 registers
+# reduce-markdownlint-noise-from-generated): MegaLinter v10.2.0 registers
 # markdownlint with is_formatter: true, so disable_errors defaults to true —
 # every markdownlint finding this repo ever reported was a warning
 # ("non blocking error(s)") that never failed the check. This override makes
@@ -40,7 +42,8 @@ MARKDOWN_MARKDOWNLINT_FILTER_REGEX_EXCLUDE: '(\.specify/|\.opencode/|specs/|\.uf
 # to ENABLE_LINTERS. Trade-off accepted: with the docs debt fixed to zero
 # and generated/tool-owned paths excluded above, any future violation in a
 # linted (user-owned) file is a genuine regression that should block.
-# Re-verify the formatter default if the MegaLinter version pin is bumped.
+# Re-verify the formatter default whenever the MegaLinter version pin is
+# bumped (verified for v10.2.0 at tag f2fe8c1: is_formatter is still true).
 MARKDOWN_MARKDOWNLINT_DISABLE_ERRORS: false
 
 SHOW_ELAPSED_TIME: true

@@ -603,24 +603,8 @@ func runCrap(p crapParams) error {
 	// GazeCRAP scoring via ContractCoverageProvider. This is
 	// best-effort: if quality analysis fails for any package,
 	// GazeCRAP falls back to unavailable.
-	if p.opts.ContractCoverageProvider == nil {
-		if p.contractProvider != nil {
-			// Test override — use the injected provider.
-			p.opts.ContractCoverageProvider = p.contractProvider
-		} else {
-			// Production path — construct GoContractCoverageProvider.
-			var aiMapperFn quality.AIMapperFunc
-			if p.aiMapper != "" {
-				var aiErr error
-				aiMapperFn, aiErr = buildAIMapperFunc(p.aiMapper, p.aiMapperModel)
-				if aiErr != nil {
-					return aiErr
-				}
-			}
-			p.opts.ContractCoverageProvider = goprovider.NewContractCoverageProvider(
-				p.stderr, aiMapperFn,
-			)
-		}
+	if err := p.wireContractCoverage(); err != nil {
+		return err
 	}
 
 	// Wire the Go cognitive complexity provider (Go-native path only).
@@ -713,6 +697,46 @@ func runCrap(p crapParams) error {
 			changeGateResult.Summary.Failed, changeGateResult.Summary.Total)
 	}
 
+	return nil
+}
+
+// wireContractCoverage installs the contract-coverage provider on p.opts
+// for GazeCRAP scoring, then prebuilds it via
+// goprovider.PrebuildContractCoverage so the SSA-degradation details its
+// Build stashed reach p.opts.SSADegradedDetails and its all-degraded
+// derivation reaches p.opts.SSAAllDegraded before crap.Analyze reads
+// them (spec 041, R4 Options path; T025). Analyze consumes the replay
+// provider, so the quality pipeline still runs exactly once.
+//
+// Prebuild runs on the production path (analyzeFunc nil, where
+// crap.Analyze will call Build) and for injected providers, but is
+// skipped when a stub analyzeFunc is paired with the production
+// provider: stub tests never reach Analyze and must not pay for a real
+// quality-pipeline Build.
+func (p *crapParams) wireContractCoverage() error {
+	if p.opts.ContractCoverageProvider == nil {
+		if p.contractProvider != nil {
+			// Test override — use the injected provider.
+			p.opts.ContractCoverageProvider = p.contractProvider
+		} else {
+			// Production path — construct GoContractCoverageProvider.
+			var aiMapperFn quality.AIMapperFunc
+			if p.aiMapper != "" {
+				var aiErr error
+				aiMapperFn, aiErr = buildAIMapperFunc(p.aiMapper, p.aiMapperModel)
+				if aiErr != nil {
+					return aiErr
+				}
+			}
+			p.opts.ContractCoverageProvider = goprovider.NewContractCoverageProvider(
+				p.stderr, aiMapperFn,
+			)
+		}
+	}
+	if p.analyzeFunc == nil || p.contractProvider != nil {
+		p.opts.ContractCoverageProvider, p.opts.SSADegradedDetails, p.opts.SSAAllDegraded = goprovider.PrebuildContractCoverage(
+			p.opts.ContractCoverageProvider, p.patterns, p.moduleDir)
+	}
 	return nil
 }
 
