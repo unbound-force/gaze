@@ -38,9 +38,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.25"
+          go-version: "1.27"
+          # setup-go v7 sets GOTOOLCHAIN=local: fetch the newest 1.27.x,
+          # since building gaze needs Go 1.27.5 or newer.
+          check-latest: true
 
       - name: Build Gaze
         run: go build -o gaze ./cmd/gaze
@@ -84,9 +87,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.25"
+          go-version: "1.27"
+          # setup-go v7 sets GOTOOLCHAIN=local: fetch the newest 1.27.x,
+          # since building gaze needs Go 1.27.5 or newer.
+          check-latest: true
 
       - name: Build
         run: go build -o gaze ./cmd/gaze
@@ -382,9 +388,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.25"
+          # setup-go v7 sets GOTOOLCHAIN=local: fetch the newest patch release.
+          check-latest: true
       - name: Test with coverage
         run: go test -race -count=1 -short -coverprofile=coverage.out ./...
       - name: Upload coverage
