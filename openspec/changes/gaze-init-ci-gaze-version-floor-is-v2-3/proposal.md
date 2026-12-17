@@ -79,7 +79,7 @@ Out of scope, per the epic's run boundaries: #446 (already merged), #448
 and golden files (unaffected by a validation fix — only validation
 logic, its tests, the release-gate script, and docs change), the
 Go-native quality path (`internal/quality/quality.go` — different code
-path), and the epic #449 body (gh-hud tracks progress there; it is not
+path), and the epic #449 body (automation tracks progress there; it is not
 edited).
 
 ## Capabilities

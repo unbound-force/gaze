@@ -30,7 +30,7 @@ Originating issue: #501
 
 Gaze v2.8.0 pins `golang.org/x/tools v0.43.0` and
 `go 1.25.0` in `go.mod`. On Go 1.27 modules (for example
-`jflowers/gh-hud` at `go 1.27.5`, CI run 49132160834),
+a downstream consumer at `go 1.27.5`, CI run 49132160834),
 `gaze report` degrades SSA in every package: 30 packages
 log `warning: SSA degraded for <pkg>, contract coverage
 unavailable`, contract coverage is 0% everywhere, and the
@@ -203,7 +203,7 @@ but part of #501's ask. It guards against shipping a
 toolchain bump that fixes contract coverage while
 leaving line coverage silently wrong.
 
-**Independent Test**: On the `gh-hud` fixture (or a
+**Independent Test**: On the downstream consumer fixture (or a
 minimal reproduction), verify `(*Dispatcher).Sessions`
 and similar previously-0% functions report non-zero
 line coverage after the change, or document why 0% is
@@ -447,7 +447,7 @@ correct.
   of scope.
 
 - **Issue #501 evidence is representative**: the
-  `gh-hud` CI run cited in #501 is assumed to be
+  downstream consumer CI run cited in #501 is assumed to be
   reproducible with a Go 1.27 fixture; the plan may
   add a minimal reproduction if that repo is not
   available in CI.
