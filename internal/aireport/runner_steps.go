@@ -30,6 +30,11 @@ import (
 // testing of the quality/classify orchestration logic without running
 // real package loading or SSA analysis.
 //
+// The dir-aware seams (classifyResults, loadTestPkg) receive the
+// module dir so every package load they trigger resolves in it, never
+// the process working directory (openspec analysis-root-argument,
+// design D3).
+//
 // Design decision: follows the pipelineStepFuncs pattern
 // (runner.go:243) — variadic parameter with nil-means-default
 // resolution. Chosen over interface-based DI per SOLID Interface
@@ -38,8 +43,8 @@ import (
 type qualityPipelineDeps struct {
 	resolvePackagePaths func([]string, string) ([]string, error)
 	loadAndAnalyze      func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)
-	classifyResults     func([]taxonomy.AnalysisResult, string, *config.GazeConfig, []*packages.Package) ([]taxonomy.AnalysisResult, error)
-	loadTestPkg         func(string) (*packages.Package, error)
+	classifyResults     func([]taxonomy.AnalysisResult, string, string, *config.GazeConfig, []*packages.Package) ([]taxonomy.AnalysisResult, error)
+	loadTestPkg         func(dir, pkgPath string) (*packages.Package, error)
 	assess              func([]taxonomy.AnalysisResult, *packages.Package, quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error)
 	resolveModulePkgs   func(string) []*packages.Package
 	loadConfig          func(string, io.Writer) *config.GazeConfig
@@ -313,23 +318,23 @@ func runQualityForPackage(
 ) ([]taxonomy.QualityReport, string, taxonomy.SSADegradedPackage, int, []string) {
 	d := resolveQualityDeps(deps)
 
-	includeUnexported := loader.IsMainPkg(pkgPath)
+	includeUnexported := loader.IsMainPkg(moduleDir, pkgPath)
 	if includeUnexported {
 		_, _ = fmt.Fprintf(stderr, "package main detected for %s, including unexported functions\n", pkgPath)
 	}
-	analysisOpts := analysis.Options{IncludeUnexported: includeUnexported}
+	analysisOpts := analysis.Options{Dir: moduleDir, IncludeUnexported: includeUnexported}
 	results, err := d.loadAndAnalyze(pkgPath, analysisOpts)
 	if err != nil || len(results) == 0 {
 		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
 
 	cfg := gazeConfig
-	classified, err := d.classifyResults(results, pkgPath, cfg, modPkgs)
+	classified, err := d.classifyResults(results, pkgPath, moduleDir, cfg, modPkgs)
 	if err != nil || len(classified) == 0 {
 		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
 
-	testPkg, err := d.loadTestPkg(pkgPath)
+	testPkg, err := d.loadTestPkg(moduleDir, pkgPath)
 	if err != nil {
 		return nil, "", taxonomy.SSADegradedPackage{}, 0, nil
 	}
@@ -411,12 +416,12 @@ func runClassifyStep(patterns []string, moduleDir string, stderr io.Writer, deps
 	var allResults []taxonomy.AnalysisResult
 
 	for _, pkgPath := range pkgPaths {
-		analysisOpts := analysis.Options{IncludeUnexported: loader.IsMainPkg(pkgPath)}
+		analysisOpts := analysis.Options{Dir: moduleDir, IncludeUnexported: loader.IsMainPkg(moduleDir, pkgPath)}
 		results, err := d.loadAndAnalyze(pkgPath, analysisOpts)
 		if err != nil || len(results) == 0 {
 			continue
 		}
-		classified, err := d.classifyResults(results, pkgPath, gazeConfig, modPkgs)
+		classified, err := d.classifyResults(results, pkgPath, moduleDir, gazeConfig, modPkgs)
 		if err != nil {
 			continue
 		}
@@ -502,15 +507,19 @@ func runDocscanAnalyzer(ctx context.Context, moduleDir string, sess *adapter.Ses
 }
 
 // runClassifyResults runs the mechanical classification pipeline.
+// moduleDir is the directory the target package loads in: it is passed
+// to loader.Load so package resolution never depends on the process
+// working directory (openspec analysis-root-argument, design D3).
 // modPkgs must be pre-resolved by the caller via resolveModulePackages to
 // avoid calling loader.LoadModule inside a per-package loop (O(n) → O(1)).
 func runClassifyResults(
 	results []taxonomy.AnalysisResult,
 	pkgPath string,
+	moduleDir string,
 	cfg *config.GazeConfig,
 	modPkgs []*packages.Package,
 ) ([]taxonomy.AnalysisResult, error) {
-	targetResult, err := loader.Load(pkgPath)
+	targetResult, err := loader.Load(moduleDir, pkgPath)
 	if err != nil {
 		return nil, fmt.Errorf("loading target package for classification: %w", err)
 	}

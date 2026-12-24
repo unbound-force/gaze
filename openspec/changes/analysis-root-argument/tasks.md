@@ -2,7 +2,7 @@
 
 ## 0. Prerequisites
 
-- [ ] 0.1 Verify the spec artifacts are committed and pushed before
+- [x] 0.1 Verify the spec artifacts are committed and pushed before
   implementation begins (Spec Commit Gate): `git status --short` shows
   no untracked files under `openspec/changes/analysis-root-argument/`,
   and `git log --oneline origin/opsx/analysis-root-argument` contains
@@ -10,7 +10,7 @@
 
 ## 1. Root resolution foundation (cmd/gaze)
 
-- [ ] 1.1 Add `resolveAnalysisRoot` to `cmd/gaze/main.go` (design D2):
+- [x] 1.1 Add `resolveAnalysisRoot` to `cmd/gaze/main.go` (design D2):
   an omitted flag (cobra `Changed() == false`) returns `os.Getwd()` with
   today's `getting working directory` error wrapping; a flag explicitly
   set to an empty value fails pre-flight with an actionable error
@@ -27,7 +27,7 @@
   explicitly-empty, missing, non-directory, permission-denied, over-long
   value (asserting the 200-rune truncation and `%q` rendering), valid,
   symlink (TC-006, TC-009).
-- [ ] 1.2 Add the `analysisRoot string` field to `crapParams`,
+- [x] 1.2 Add the `analysisRoot string` field to `crapParams`,
   `qualityParams`, and `reportParams`; register the `--analysis-root`
   flag on `newCrapCmd`, `newQualityCmd`, and `newReportCmd` with help
   text that states the as-if-cwd semantic and that explicit file-path
@@ -36,18 +36,18 @@
 
 ## 2. Directory-aware loaders (internal/)
 
-- [ ] 2.1 [P] `internal/loader/loader.go`: change `Load(pattern string)`
+- [x] 2.1 [P] `internal/loader/loader.go`: change `Load(pattern string)`
   to `Load(dir, pattern string)` setting `packages.Config.Dir`, and
   `IsMainPkg(pkgPath string)` to `IsMainPkg(dir, pkgPath string)`
   (design D3). No cwd-defaulting wrappers. Extend
   `internal/loader/loader_test.go` with temp-dir tests proving a package
   loads in `dir` while `t.Chdir` points elsewhere (TC-004).
-- [ ] 2.2 [P] `internal/analysis/analyzer.go`: add `Dir string` to
+- [x] 2.2 [P] `internal/analysis/analyzer.go`: add `Dir string` to
   `Options` (documented: empty falls back to the process working
   directory only for callers that have not migrated), and make
   `LoadAndAnalyze` load via `loader.Load(opts.Dir, pattern)`. Update
   `analysis` tests with a temp-dir fixture package.
-- [ ] 2.3 [P] `internal/provider/goprovider/`: change
+- [x] 2.3 [P] `internal/provider/goprovider/`: change
   `LoadTestPackage(pkgPath)` to `LoadTestPackage(dir, pkgPath)` setting
   `Dir` alongside `Tests: true` (`contract.go`); thread the module dir
   through `GoSideEffectAnalyzer.Analyze`, `BuildContractCoverage`, and
@@ -56,7 +56,7 @@
   `loadAndAnalyze` call passes the dir (design D3). Update
   `contract_internal_test.go`, `contract_test.go`, and `sideeffect`
   callers.
-- [ ] 2.4 [P] `internal/aireport/runner_steps.go`: update the
+- [x] 2.4 [P] `internal/aireport/runner_steps.go`: update the
   `qualityPipelineDeps` seams (`d.loadAndAnalyze`,
   `d.resolvePackagePaths` where signatures change) and their wiring so
   `runQualityStep` / `runClassifyStep` / `runClassifyResults` pass
@@ -64,7 +64,7 @@
   `analysis.Options` sets `Dir` (design D3). Update
   `pipeline_internal_test.go` / `runner_steps_test.go` seam fakes for
   the new signatures.
-- [ ] 2.5 `cmd/gaze/main.go` call-site migration for the shared helpers:
+- [x] 2.5 `cmd/gaze/main.go` call-site migration for the shared helpers:
   `runClassify` (`loader.Load(moduleDir, pkgPath)`), `autoDetectMainPkg`
   (gains a `moduleDir` parameter; callers pass it), and the CLI
   `loadTestPackage` wrapper. This task touches `main.go` and therefore
@@ -73,7 +73,7 @@
 
 ## 3. Command integration: gaze crap
 
-- [ ] 3.1 In `runCrap` (native path), resolve the base dir via
+- [x] 3.1 In `runCrap` (native path), resolve the base dir via
   `resolveAnalysisRoot(p.analysisRoot)` instead of relying on the
   `moduleDir` seed from `newCrapCmd`'s `os.Getwd()` (design D2):
   `newCrapCmd`'s `RunE` passes the flag value through `crapParams`, and
@@ -83,7 +83,7 @@
   consume `p.moduleDir`, so the substitution carries the root
   end-to-end. In `runCrapWithExternalAnalyzer`, pass the resolved root
   to `initExternalSession` in place of `os.Getwd()`.
-- [ ] 3.2 Wire `--gate-on-change` to the root (design D6): add `Dir
+- [x] 3.2 Wire `--gate-on-change` to the root (design D6): add `Dir
   string` to `diff.GitDiffer` (`internal/diff/git.go`, empty = process
   working directory; set `cmd.Dir` when non-empty; `Differ` interface
   unchanged) and construct `&diff.GitDiffer{Dir: p.moduleDir}` in
@@ -94,7 +94,7 @@
   for the field's default no-Dir behavior, and add a test asserting a
   non-git `Dir` propagates git's failure (not an empty diff) so the gate
   fails actionably naming the root (AR-FR-002).
-- [ ] 3.3 Add `cmd/gaze` crap integration tests (design D8): hermetic
+- [x] 3.3 Add `cmd/gaze` crap integration tests (design D8): hermetic
   two-module test — `t.Chdir` scratch dir, root module in `t.TempDir()`
   with a known function and a pre-generated `--coverprofile` (avoids a
   nested `go test`), assert the root module's functions are reported
@@ -108,7 +108,7 @@
 
 ## 4. Command integration: gaze quality
 
-- [ ] 4.1 In `runQuality`, resolve the base dir via
+- [x] 4.1 In `runQuality`, resolve the base dir via
   `resolveAnalysisRoot` (replacing the `os.Getwd()` seed) and thread it
   through `loader.ResolvePackagePaths`, `loader.ExcludePackages`,
   `setupQualityDeps` (`LoadModule`), `runQualityPerPackage` (new
@@ -117,7 +117,7 @@
   moduleDir` per design D4). In `runQualityWithExternalAnalyzer`, pass
   the resolved root to `initExternalSession` and `FetchTestMappings` in
   place of `os.Getwd()`.
-- [ ] 4.2 Extend `loadConfig` with a search-dir parameter
+- [x] 4.2 Extend `loadConfig` with a search-dir parameter
   (`loadConfig(path, searchDir, contractualThresh, incidentalThresh
   int)`, design D4): empty path searches from `searchDir` (→
   `FindModuleRoot(searchDir)` → `.gaze.yaml`); `loadQualityConfig`
@@ -125,7 +125,7 @@
   their existing cwd-derived dir so their behavior is verbatim-unchanged
   (design D5 boundary). Update `loadConfig` unit tests for the
   search-dir branches.
-- [ ] 4.3 Add `cmd/gaze` quality integration tests (design D8): root
+- [x] 4.3 Add `cmd/gaze` quality integration tests (design D8): root
   module with one tested function analyzed from a scratch cwd via a
   pre-generated coverprofile (or `testing.Short()`-guarded real run),
   asserting root-relative target paths, root `.gaze.yaml` discovery
@@ -135,7 +135,7 @@
 
 ## 5. Command integration: gaze report
 
-- [ ] 5.1 In `resolveReportModuleDir` (`cmd/gaze/main.go`), read the
+- [x] 5.1 In `resolveReportModuleDir` (`cmd/gaze/main.go`), read the
   base dir via `resolveAnalysisRoot(p.analysisRoot)` instead of
   `os.Getwd()` (design D2): the external branch
   (`--analyzer`/`--language`) returns the resolved root verbatim (no Go
@@ -145,7 +145,7 @@
   flows through `RunnerOptions.ModuleDir`, `printIgnoredPromptNotice`,
   and `reportMetadata`/`buildReportMetadata` (`ReadModulePath`, CI-env
   branch) — no further report changes.
-- [ ] 5.2 Add `cmd/gaze` report integration tests (design D8):
+- [x] 5.2 Add `cmd/gaze` report integration tests (design D8):
   `--format=markdown` run from a scratch cwd with the root module passed
   via `--analysis-root`, asserting the rendered report names the root
   module's functions with root-relative paths (acceptance criterion 3)
@@ -156,7 +156,7 @@
 
 ## 6. gaze-reporter agent and scaffold mirrors
 
-- [ ] 6.1 Update `.opencode/agents/gaze-reporter.md` (design D7): new
+- [x] 6.1 Update `.opencode/agents/gaze-reporter.md` (design D7): new
   "Analysis Root" section (parse `--analysis-root <path>` /
   `--analysis-root=<path>` before mode parsing; validate the directory
   exists and report the error without fabricating a report when it does
@@ -167,24 +167,24 @@
   Mirror the file byte-identically to
   `internal/scaffold/assets/agents/gaze-reporter.md` (File Sync
   Invariants).
-- [ ] 6.2 Update `.opencode/commands/gaze.md` usage and examples with
+- [x] 6.2 Update `.opencode/commands/gaze.md` usage and examples with
   the optional `--analysis-root <path>` argument (one review-worktree
   example), and mirror byte-identically to
   `internal/scaffold/assets/commands/gaze.md`.
-- [ ] 6.3 Run `internal/scaffold` tests: `TestEmbeddedAssetsMatchSource`
+- [x] 6.3 Run `internal/scaffold` tests: `TestEmbeddedAssetsMatchSource`
   green with both mirrors; update any scaffold content assertions
   pinning agent/command text (e.g. re-scaffold e2e expectations) for the
   new sections.
 
 ## 7. Documentation
 
-- [ ] 7.1 [P] Add the `--analysis-root` row and an "Analysis root"
+- [x] 7.1 [P] Add the `--analysis-root` row and an "Analysis root"
   section to `docs/reference/cli/report.md`,
   `docs/reference/cli/crap.md`, and `docs/reference/cli/quality.md`: the
   as-if-cwd semantic, the discovered-vs- explicit path-resolution split
   (D1), the review-worktree use case, and the command-scope boundary
   (analyze/docscan/self-check excluded, D5).
-- [ ] 7.2 [P] Review `README.md` and `docs/guides/ci-integration.md` for
+- [x] 7.2 [P] Review `README.md` and `docs/guides/ci-integration.md` for
   accuracy against the new flag; adjust only where inaccurate (house
   style), and file the Website Documentation Gate issue in
   `unbound-force/website` for the new user-facing CLI flag and agent
@@ -192,25 +192,25 @@
 
 ## 8. Verification
 
-- [ ] 8.1 [P] `openspec validate analysis-root-argument` passes with no
+- [x] 8.1 [P] `openspec validate analysis-root-argument` passes with no
   issues other than the expected advisories: the `originating_issue`
   metadata key (required by /uf.finale for PR-body issue threading;
   unrecognized — and ignored — by openspec) and the >500-character
   requirement-text notices for AR-FR-001, AR-FR-002, AR-FR-006, and
   AR-FR-007 (house precedent: merged change crap-coverage-join-collision
   carries the same class of notice).
-- [ ] 8.2 [P] CI parity per the CI Parity Gate (derive exact commands
+- [x] 8.2 [P] CI parity per the CI Parity Gate (derive exact commands
   from `.github/workflows/test.yml` and
   `.github/workflows/mega-linter.yml`): at minimum `go build ./...`, `go
   test -race -count=1 -short ./...`, `go test -race -count=1 -run
   'TestRunSelfCheck' -timeout 30m ./cmd/gaze/...`, and `golangci-lint
   run` all pass.
-- [ ] 8.3 [P] Dogfood equivalence check on the Gaze repo itself: `gaze
+- [x] 8.3 [P] Dogfood equivalence check on the Gaze repo itself: `gaze
   crap --analysis-root . ./... --coverprofile <profile>` output is
   byte-identical to `gaze crap ./... --coverprofile <profile>` (same
   profile), and a scratch-cwd run with `--analysis-root $PWD` reproduces
   it — the acceptance-criteria equivalence exercised on the real module.
-- [ ] 8.4 Constitution alignment re-verified against the implemented
+- [x] 8.4 Constitution alignment re-verified against the implemented
   code (proposal assessments hold): the flag is enforced pre-flight at
   the analysis entry point with actionable diagnostics (Minimal
   Assumptions); worktree-head runs produce the analysis a checkout run

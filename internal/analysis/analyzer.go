@@ -30,6 +30,22 @@ type Options struct {
 	// Version is the Gaze version string to embed in metadata.
 	// If empty, defaults to "dev".
 	Version string
+
+	// Dir is the directory package loading resolves in:
+	// LoadAndAnalyze passes it to packages.Config.Dir, so the go
+	// tool runs inside Dir and the process working directory never
+	// influences which source is loaded (openspec
+	// analysis-root-argument, design D3). Dir must be a non-empty
+	// directory path — an empty Dir makes LoadAndAnalyze fail with
+	// the loader's empty-dir error, because go/packages would treat
+	// an empty value as the process working directory, the silent
+	// cwd-dependence this field exists to remove. Callers that
+	// genuinely want the process working directory must resolve it
+	// explicitly with os.Getwd and pass the result; a relative Dir
+	// likewise resolves against the process working directory at
+	// call time, so pass an absolute path to keep the analyzed
+	// source independent of it.
+	Dir string
 }
 
 // Analyze performs side effect analysis on all functions in the
@@ -233,9 +249,12 @@ func findMethodDecl(pkg *packages.Package, recvType, methodName string) *ast.Fun
 }
 
 // LoadAndAnalyze is a convenience function that loads a package and
-// runs analysis with the given options.
+// runs analysis with the given options. The package is loaded in
+// opts.Dir, which must be a non-empty directory path: an empty Dir
+// fails with the loader's empty-dir error instead of silently
+// resolving against the process working directory (see Options.Dir).
 func LoadAndAnalyze(pattern string, opts Options) ([]taxonomy.AnalysisResult, error) {
-	result, err := loader.Load(pattern)
+	result, err := loader.Load(opts.Dir, pattern)
 	if err != nil {
 		return nil, err
 	}

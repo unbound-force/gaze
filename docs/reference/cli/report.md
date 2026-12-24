@@ -30,6 +30,7 @@ When no package arguments are provided, `./...` is used automatically (the entir
 | `--coverprofile` | `string` | `""` | Path to a pre-generated Go coverage profile. Skips the internal `go test -coverprofile` run. |
 | `--analyzer` | `string` | `""` | External analyzer binary to use instead of Go-native analysis (e.g. `snake-eyes`). Discovered from `.gaze.yaml` or PATH when omitted. |
 | `--language` | `string` | `""` | Target language for external analyzer discovery (e.g. `python`). |
+| `--analysis-root` | `string` | `""` (CWD) | Analyze this directory as if Gaze was started there: discovery — module root, packages, coverage, config in the underlying steps, the external analyzer session root — follows it, while explicitly passed file-path flags (`--coverprofile`) and outputs still resolve from the invocation directory. See [Analysis root](#analysis-root). |
 | `--max-crapload` | `int` | not set | CI gate: fail if CRAPload exceeds N. Absent by default (no enforcement). |
 | `--max-gaze-crapload` | `int` | not set | CI gate: fail if GazeCRAPload exceeds N. Absent by default (no enforcement). |
 | `--min-contract-coverage` | `int` | not set | CI gate: fail if average contract coverage is below N%. Absent by default (no enforcement). |
@@ -53,6 +54,16 @@ nested coverage generation refused: GAZE_COVERAGE_RUN is set, so this process al
 ```
 
 Pass a pre-generated profile via `--coverprofile` to run inside such an environment. Normal (non-nested) runs are unaffected.
+
+## Analysis root
+
+`--analysis-root <dir>` makes the run behave as if Gaze had been started in `<dir>`: everything the run *discovers* — the module root, packages, coverage generation, config lookup in the underlying analysis steps, and the external analyzer's session root — anchors to the resolved directory, and report paths render relative to it. In effect, `gaze report --analysis-root X ./...` behaves like `(cd X && gaze report ./...)`, with one exception below.
+
+The exception is explicitly passed file-path flags: `--coverprofile` still resolves from the directory Gaze was invoked in, and outputs (stdout, `$GITHUB_STEP_SUMMARY`) are unchanged. The same split applies to [`gaze crap`](crap.md#analysis-root) and [`gaze quality`](quality.md#analysis-root).
+
+The motivating use case is review automation: a pull request head materialized as a detached worktree under `.uf/review-head/<id>` can be reported on in place, without a `cd` that would disturb the surrounding pipeline. Omitting the flag keeps working-directory behavior exactly as before.
+
+Only `gaze report`, `gaze crap`, and `gaze quality` accept the flag; `gaze analyze`, `gaze docscan`, and `gaze self-check` do not.
 
 ## AI Adapter Details
 

@@ -145,7 +145,7 @@ func TestCoverage_ShortWithCoverProfile(t *testing.T) {
 // -short and non-short modes because the welltested fixture is small
 // (< 2s to load and analyze).
 func TestGoSideEffectAnalyzer_WellTestedFixture(t *testing.T) {
-	analyzer := goprovider.NewSideEffectAnalyzer(nil, nil, false)
+	analyzer := goprovider.NewSideEffectAnalyzer(moduleRoot(t), nil, nil, false)
 	results, err := analyzer.Analyze("github.com/unbound-force/gaze/v2/internal/quality/testdata/src/welltested")
 	if err != nil {
 		t.Fatalf("Analyze returned error: %v", err)
@@ -172,7 +172,7 @@ func TestGoSideEffectAnalyzer_WellTestedFixture(t *testing.T) {
 // TestGoSideEffectAnalyzer_InvalidPackage verifies that Analyze returns
 // an error for a non-existent package path.
 func TestGoSideEffectAnalyzer_InvalidPackage(t *testing.T) {
-	analyzer := goprovider.NewSideEffectAnalyzer(nil, nil, false)
+	analyzer := goprovider.NewSideEffectAnalyzer(moduleRoot(t), nil, nil, false)
 	_, err := analyzer.Analyze("github.com/nonexistent/package/does/not/exist")
 	if err == nil {
 		t.Fatal("expected error for non-existent package, got nil")

@@ -205,7 +205,7 @@ func successDeps() contractCoverageDeps {
 		classifyResults: func(results []taxonomy.AnalysisResult, _ string, _ string, _ *config.GazeConfig) []taxonomy.AnalysisResult {
 			return results
 		},
-		loadTestPkg: func(_ string) (*packages.Package, error) {
+		loadTestPkg: func(_, _ string) (*packages.Package, error) {
 			return &packages.Package{Name: "test"}, nil
 		},
 		assess: func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
@@ -307,7 +307,7 @@ func TestAnalyzePackageCoverage_DI_ClassifyNil(t *testing.T) {
 
 func TestAnalyzePackageCoverage_DI_LoadTestError(t *testing.T) {
 	deps := successDeps()
-	deps.loadTestPkg = func(_ string) (*packages.Package, error) {
+	deps.loadTestPkg = func(_, _ string) (*packages.Package, error) {
 		return nil, errors.New("no test files")
 	}
 	var stderr bytes.Buffer
@@ -449,7 +449,7 @@ func TestAnalyzePackageCoverage_DI_LoadFailureWarnsSanitizedCauseNotDegraded(t *
 		{
 			name: "test package load failure sanitizes cause",
 			mutate: func(d *contractCoverageDeps) {
-				d.loadTestPkg = func(_ string) (*packages.Package, error) {
+				d.loadTestPkg = func(_, _ string) (*packages.Package, error) {
 					return nil, fmt.Errorf("boom\x1b[31m /var/folders/x/y.go\nsecond line")
 				}
 			},
@@ -480,7 +480,7 @@ func TestAnalyzePackageCoverage_DI_LoadFailureWarnsSanitizedCauseNotDegraded(t *
 	}
 	// Nil stderr must not panic on the warning path.
 	deps := successDeps()
-	deps.loadTestPkg = func(_ string) (*packages.Package, error) {
+	deps.loadTestPkg = func(_, _ string) (*packages.Package, error) {
 		return nil, fmt.Errorf("boom")
 	}
 	analyzePackageCoverage("example.com/pkg", ".", config.DefaultConfig(), nil, deps)
@@ -640,7 +640,7 @@ func TestBuildEffectsSet_WithEffects(t *testing.T) {
 	fakeFn := func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return []taxonomy.AnalysisResult{syntheticResult()}, nil
 	}
-	got := buildEffectsSet([]string{"example.com/pkg"}, fakeFn)
+	got := buildEffectsSet([]string{"example.com/pkg"}, ".", fakeFn)
 	if !got["pkg:DoWork"] {
 		t.Errorf("expected key %q in effects set, got %v", "pkg:DoWork", got)
 	}
@@ -658,7 +658,7 @@ func TestBuildEffectsSet_NoEffects(t *testing.T) {
 			},
 		}, nil
 	}
-	got := buildEffectsSet([]string{"example.com/pkg"}, fakeFn)
+	got := buildEffectsSet([]string{"example.com/pkg"}, ".", fakeFn)
 	if len(got) != 0 {
 		t.Errorf("expected empty effects set, got %v", got)
 	}
@@ -668,7 +668,7 @@ func TestBuildEffectsSet_AnalysisError(t *testing.T) {
 	fakeFn := func(_ string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return nil, errors.New("analysis failed")
 	}
-	got := buildEffectsSet([]string{"example.com/broken"}, fakeFn)
+	got := buildEffectsSet([]string{"example.com/broken"}, ".", fakeFn)
 	if len(got) != 0 {
 		t.Errorf("expected empty effects set on error, got %v", got)
 	}
@@ -679,7 +679,7 @@ func TestBuildEffectsSet_EmptyPaths(t *testing.T) {
 		t.Fatal("loadAndAnalyze should not be called with empty paths")
 		return nil, nil
 	}
-	got := buildEffectsSet([]string{}, fakeFn)
+	got := buildEffectsSet([]string{}, ".", fakeFn)
 	if len(got) != 0 {
 		t.Errorf("expected empty effects set for empty paths, got %v", got)
 	}
@@ -907,7 +907,7 @@ func TestBuildCoverageMap_EmptyPaths(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestLoadTestPackage_WithTests(t *testing.T) {
-	pkg, err := LoadTestPackage("github.com/unbound-force/gaze/v2/internal/quality/testdata/src/welltested")
+	pkg, err := LoadTestPackage(".", "github.com/unbound-force/gaze/v2/internal/quality/testdata/src/welltested")
 	if err != nil {
 		t.Fatalf("expected no error for package with tests, got: %v", err)
 	}
@@ -917,7 +917,7 @@ func TestLoadTestPackage_WithTests(t *testing.T) {
 }
 
 func TestLoadTestPackage_WithoutTests(t *testing.T) {
-	_, err := LoadTestPackage("github.com/unbound-force/gaze/v2/internal/analysis/testdata/src/returns")
+	_, err := LoadTestPackage(".", "github.com/unbound-force/gaze/v2/internal/analysis/testdata/src/returns")
 	if err == nil {
 		t.Fatal("expected error for package without test files")
 	}
@@ -927,7 +927,7 @@ func TestLoadTestPackage_WithoutTests(t *testing.T) {
 }
 
 func TestLoadTestPackage_NonExistent(t *testing.T) {
-	_, err := LoadTestPackage("github.com/nonexistent/does-not-exist")
+	_, err := LoadTestPackage(".", "github.com/nonexistent/does-not-exist")
 	if err == nil {
 		t.Fatal("expected error for non-existent package")
 	}
@@ -948,7 +948,7 @@ func successBCCFDeps() buildContractCoverageFuncDeps {
 		loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 			return config.DefaultConfig()
 		},
-		buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+		buildEffectsSetFn: func(_ []string, _ string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
 			return map[string]bool{"pkg:DoWork": true}
 		},
 		buildCoverageMapFn: func(_ []string, _ string, _ *config.GazeConfig, _ io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
@@ -1018,7 +1018,7 @@ func TestBuildContractCoverageFuncImpl_BothMapsEmpty(t *testing.T) {
 		loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 			return config.DefaultConfig()
 		},
-		buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+		buildEffectsSetFn: func(_ []string, _ string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
 			return map[string]bool{}
 		},
 		buildCoverageMapFn: func(_ []string, _ string, _ *config.GazeConfig, _ io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
@@ -1076,7 +1076,7 @@ func TestBuildContractCoverageFuncImpl_ClosureNoTestCoverage(t *testing.T) {
 		loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 			return config.DefaultConfig()
 		},
-		buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+		buildEffectsSetFn: func(_ []string, _ string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
 			return map[string]bool{"pkg:Untested": true}
 		},
 		buildCoverageMapFn: func(_ []string, _ string, _ *config.GazeConfig, _ io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
@@ -1133,7 +1133,7 @@ func TestBuildContractCoverageFuncImpl_HappyPath(t *testing.T) {
 		loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 			return config.DefaultConfig()
 		},
-		buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+		buildEffectsSetFn: func(_ []string, _ string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
 			return map[string]bool{"pkg:DoWork": true, "pkg:Helper": true}
 		},
 		buildCoverageMapFn: func(_ []string, _ string, _ *config.GazeConfig, _ io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {

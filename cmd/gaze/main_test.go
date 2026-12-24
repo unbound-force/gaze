@@ -834,7 +834,9 @@ func TestRunAnalyze_VerboseImpliesClassify(t *testing.T) {
 // TestLoadConfig_ContractualThresholdOverride verifies that a positive
 // contractual threshold value is applied to the config.
 func TestLoadConfig_ContractualThresholdOverride(t *testing.T) {
-	cfg, err := loadConfig("", 90, -1)
+	// Search from a temp dir without go.mod or .gaze.yaml so
+	// DefaultConfig applies and only the CLI override is asserted.
+	cfg, err := loadConfig("", t.TempDir(), 90, -1)
 	if err != nil {
 		t.Fatalf("loadConfig error: %v", err)
 	}
@@ -852,10 +854,9 @@ func TestLoadConfig_ContractualThresholdOverride(t *testing.T) {
 // TestLoadConfig_IncidentalThresholdOverride verifies that a positive
 // incidental threshold value is applied to the config.
 func TestLoadConfig_IncidentalThresholdOverride(t *testing.T) {
-	// Chdir to a temp dir without go.mod so FindModuleRoot falls back
-	// to DefaultConfig, isolating the test from the project's .gaze.yaml.
-	t.Chdir(t.TempDir())
-	cfg, err := loadConfig("", -1, 30)
+	// Search from a temp dir without go.mod or .gaze.yaml so
+	// DefaultConfig applies, isolating the test from the project's .gaze.yaml.
+	cfg, err := loadConfig("", t.TempDir(), -1, 30)
 	if err != nil {
 		t.Fatalf("loadConfig error: %v", err)
 	}
@@ -873,7 +874,7 @@ func TestLoadConfig_IncidentalThresholdOverride(t *testing.T) {
 // TestLoadConfig_BothThresholdsOverride verifies that both thresholds
 // can be overridden simultaneously.
 func TestLoadConfig_BothThresholdsOverride(t *testing.T) {
-	cfg, err := loadConfig("", 95, 35)
+	cfg, err := loadConfig("", t.TempDir(), 95, 35)
 	if err != nil {
 		t.Fatalf("loadConfig error: %v", err)
 	}
@@ -890,10 +891,9 @@ func TestLoadConfig_BothThresholdsOverride(t *testing.T) {
 // TestLoadConfig_NoOverride verifies that -1 sentinel leaves
 // thresholds at their config/default values.
 func TestLoadConfig_NoOverride(t *testing.T) {
-	// Chdir to a temp dir without go.mod so FindModuleRoot falls back
-	// to DefaultConfig, isolating the test from the project's .gaze.yaml.
-	t.Chdir(t.TempDir())
-	cfg, err := loadConfig("", -1, -1)
+	// Search from a temp dir without go.mod or .gaze.yaml so
+	// DefaultConfig applies, isolating the test from the project's .gaze.yaml.
+	cfg, err := loadConfig("", t.TempDir(), -1, -1)
 	if err != nil {
 		t.Fatalf("loadConfig error: %v", err)
 	}
@@ -924,7 +924,7 @@ func TestLoadConfig_YAMLInvertedThresholdsRejected(t *testing.T) {
 		t.Fatalf("writing temp config: %v", err)
 	}
 
-	_, err := loadConfig(cfgPath, -1, -1)
+	_, err := loadConfig(cfgPath, dir, -1, -1)
 	if err == nil {
 		t.Fatal("expected error for inverted YAML thresholds, got nil")
 	}
@@ -939,7 +939,7 @@ func TestLoadConfig_YAMLInvertedThresholdsRejected(t *testing.T) {
 // TestLoadConfig_ZeroThresholdRejected verifies that a threshold of 0
 // is rejected with an error (prevents degenerate all-contractual state).
 func TestLoadConfig_ZeroThresholdRejected(t *testing.T) {
-	_, err := loadConfig("", 0, -1)
+	_, err := loadConfig("", t.TempDir(), 0, -1)
 	if err == nil {
 		t.Fatal("expected error for contractual-threshold=0, got nil")
 	}
@@ -952,9 +952,180 @@ func TestLoadConfig_ZeroThresholdRejected(t *testing.T) {
 // is rejected with an error.
 func TestLoadConfig_InvertedThresholdsRejected(t *testing.T) {
 	// contractual=40 < incidental=60 — invalid.
-	_, err := loadConfig("", 40, 60)
+	_, err := loadConfig("", t.TempDir(), 40, 60)
 	if err == nil {
 		t.Fatal("expected error for contractual=40 < incidental=60, got nil")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// loadConfig search-dir tests (design D4, AR-FR-004/005)
+// ---------------------------------------------------------------------------
+
+// TestLoadConfig_SearchDirDiscoversModuleRootConfig verifies the design
+// D4 discovery contract: an empty path searches from searchDir, walking
+// up to the enclosing module root and loading its .gaze.yaml, even when
+// the process working directory holds a different .gaze.yaml
+// (AR-FR-004).
+func TestLoadConfig_SearchDirDiscoversModuleRootConfig(t *testing.T) {
+	// Module tree: go.mod and .gaze.yaml at the root; the search
+	// starts in a subdirectory so FindModuleRoot must walk up.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/rooted\n"), 0o600); err != nil {
+		t.Fatalf("writing go.mod: %v", err)
+	}
+	rootCfg := []byte("classification:\n  thresholds:\n    contractual: 65\n    incidental: 40\n")
+	if err := os.WriteFile(filepath.Join(root, ".gaze.yaml"), rootCfg, 0o600); err != nil {
+		t.Fatalf("writing root config: %v", err)
+	}
+	sub := filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatalf("creating subdirectory: %v", err)
+	}
+
+	// Decoy config in the process working directory with distinct
+	// values, so the assertions can tell which file was loaded.
+	cwd := t.TempDir()
+	cwdCfg := []byte("classification:\n  thresholds:\n    contractual: 90\n    incidental: 55\n")
+	if err := os.WriteFile(filepath.Join(cwd, ".gaze.yaml"), cwdCfg, 0o600); err != nil {
+		t.Fatalf("writing cwd config: %v", err)
+	}
+	t.Chdir(cwd)
+
+	cfg, err := loadConfig("", sub, -1, -1)
+	if err != nil {
+		t.Fatalf("loadConfig error: %v", err)
+	}
+	if cfg.Classification.Thresholds.Contractual != 65 {
+		t.Errorf("contractual threshold = %d, want 65 (module-root config via searchDir)",
+			cfg.Classification.Thresholds.Contractual)
+	}
+	if cfg.Classification.Thresholds.Incidental != 40 {
+		t.Errorf("incidental threshold = %d, want 40 (module-root config via searchDir)",
+			cfg.Classification.Thresholds.Incidental)
+	}
+}
+
+// TestLoadConfig_SearchDirWithoutModuleRootLoadsSearchDirConfig pins
+// the pre-change fallback: when no go.mod sits above searchDir,
+// .gaze.yaml loads from searchDir itself — the failed module-root walk
+// must not skip a config sitting in the search dir.
+func TestLoadConfig_SearchDirWithoutModuleRootLoadsSearchDirConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgContent := []byte("classification:\n  thresholds:\n    incidental: 35\n")
+	if err := os.WriteFile(filepath.Join(dir, ".gaze.yaml"), cfgContent, 0o600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	cfg, err := loadConfig("", dir, -1, -1)
+	if err != nil {
+		t.Fatalf("loadConfig error: %v", err)
+	}
+	if cfg.Classification.Thresholds.Incidental != 35 {
+		t.Errorf("incidental threshold = %d, want 35 (search-dir config)",
+			cfg.Classification.Thresholds.Incidental)
+	}
+	if cfg.Classification.Thresholds.Contractual != 80 {
+		t.Errorf("contractual threshold = %d, want 80 (default)",
+			cfg.Classification.Thresholds.Contractual)
+	}
+}
+
+// TestLoadConfig_ExplicitPathUnaffectedBySearchDir verifies AR-FR-005:
+// an explicit path is opened as-is — absolute paths from the
+// filesystem, relative paths from the process working directory — and
+// searchDir never redirects it.
+func TestLoadConfig_ExplicitPathUnaffectedBySearchDir(t *testing.T) {
+	explicitDir := t.TempDir()
+	explicitCfg := []byte("classification:\n  thresholds:\n    contractual: 75\n    incidental: 45\n")
+	explicitPath := filepath.Join(explicitDir, "custom.yaml")
+	if err := os.WriteFile(explicitPath, explicitCfg, 0o600); err != nil {
+		t.Fatalf("writing explicit config: %v", err)
+	}
+
+	// A discoverable config with distinct values that must be ignored.
+	searchDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(searchDir, "go.mod"), []byte("module example.com/searched\n"), 0o600); err != nil {
+		t.Fatalf("writing go.mod: %v", err)
+	}
+	searchCfg := []byte("classification:\n  thresholds:\n    contractual: 91\n    incidental: 61\n")
+	if err := os.WriteFile(filepath.Join(searchDir, ".gaze.yaml"), searchCfg, 0o600); err != nil {
+		t.Fatalf("writing search-dir config: %v", err)
+	}
+
+	cfg, err := loadConfig(explicitPath, searchDir, -1, -1)
+	if err != nil {
+		t.Fatalf("loadConfig error: %v", err)
+	}
+	if cfg.Classification.Thresholds.Contractual != 75 {
+		t.Errorf("contractual threshold = %d, want 75 (explicit config)",
+			cfg.Classification.Thresholds.Contractual)
+	}
+	if cfg.Classification.Thresholds.Incidental != 45 {
+		t.Errorf("incidental threshold = %d, want 45 (explicit config)",
+			cfg.Classification.Thresholds.Incidental)
+	}
+
+	// A relative explicit path resolves from the process working
+	// directory, not searchDir (AR-FR-005).
+	t.Chdir(explicitDir)
+	cfg, err = loadConfig("custom.yaml", searchDir, -1, -1)
+	if err != nil {
+		t.Fatalf("loadConfig error: %v", err)
+	}
+	if cfg.Classification.Thresholds.Contractual != 75 {
+		t.Errorf("contractual threshold = %d, want 75 (relative explicit config from cwd)",
+			cfg.Classification.Thresholds.Contractual)
+	}
+}
+
+// TestLoadConfig_MissingExplicitPathFallsBackToDefault verifies the
+// explicit-path contract: a missing file is not an error (config.Load
+// returns DefaultConfig, its documented missing-file behavior), while a
+// malformed file at an explicit path fails loudly.
+func TestLoadConfig_MissingExplicitPathFallsBackToDefault(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "absent.yaml")
+
+	cfg, err := loadConfig(missing, dir, -1, -1)
+	if err != nil {
+		t.Fatalf("missing explicit path should fall back to defaults, got error: %v", err)
+	}
+	if cfg.Classification.Thresholds.Contractual != 80 {
+		t.Errorf("contractual threshold = %d, want 80 (default)",
+			cfg.Classification.Thresholds.Contractual)
+	}
+
+	badPath := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(badPath, []byte("classification:\n  thresholds:\n    contractual: [oops\n"), 0o600); err != nil {
+		t.Fatalf("writing malformed config: %v", err)
+	}
+	if _, err := loadConfig(badPath, dir, -1, -1); err == nil {
+		t.Fatal("expected error for malformed YAML at explicit path, got nil")
+	}
+}
+
+// TestLoadConfig_InvalidDiscoveredConfigErrors verifies that a
+// .gaze.yaml discovered via searchDir is validated: an out-of-range
+// threshold fails the load instead of silently falling back to
+// defaults.
+func TestLoadConfig_InvalidDiscoveredConfigErrors(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/rooted\n"), 0o600); err != nil {
+		t.Fatalf("writing go.mod: %v", err)
+	}
+	// contractual: 500 is out of [1, 99] — config.Load validation error.
+	badCfg := []byte("classification:\n  thresholds:\n    contractual: 500\n")
+	if err := os.WriteFile(filepath.Join(root, ".gaze.yaml"), badCfg, 0o600); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	_, err := loadConfig("", root, -1, -1)
+	if err == nil {
+		t.Fatal("expected error for invalid discovered config, got nil")
+	}
+	if !strings.Contains(err.Error(), "classification.thresholds.contractual") {
+		t.Errorf("error should mention 'classification.thresholds.contractual', got: %s", err)
 	}
 }
 
@@ -2451,11 +2622,15 @@ func TestRunQualityPerPackage_Success(t *testing.T) {
 		stdout: &bytes.Buffer{},
 		stderr: &bytes.Buffer{},
 	}
-	opts := analysis.Options{Version: version}
-	cfg, _ := loadConfig("", -1, -1)
+	dir, dirErr := os.Getwd()
+	if dirErr != nil {
+		t.Fatalf("getting working directory: %v", dirErr)
+	}
+	opts := analysis.Options{Dir: dir, Version: version}
+	cfg, _ := loadConfig("", dir, -1, -1)
 	reports, summary, err := runQualityPerPackage(
 		"github.com/unbound-force/gaze/v2/internal/quality/testdata/src/welltested",
-		p, opts, cfg, nil, nil)
+		dir, p, opts, cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2473,12 +2648,16 @@ func TestRunQualityPerPackage_NoTests(t *testing.T) {
 		stdout: &bytes.Buffer{},
 		stderr: &bytes.Buffer{},
 	}
-	opts := analysis.Options{Version: version}
-	cfg, _ := loadConfig("", -1, -1)
+	dir, dirErr := os.Getwd()
+	if dirErr != nil {
+		t.Fatalf("getting working directory: %v", dirErr)
+	}
+	opts := analysis.Options{Dir: dir, Version: version}
+	cfg, _ := loadConfig("", dir, -1, -1)
 	// The "returns" package has no *_test.go files.
 	reports, summary, err := runQualityPerPackage(
 		"github.com/unbound-force/gaze/v2/internal/analysis/testdata/src/returns",
-		p, opts, cfg, nil, nil)
+		dir, p, opts, cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2497,7 +2676,11 @@ func TestRunQualityPerPackage_ClassifyError(t *testing.T) {
 		stdout: &bytes.Buffer{},
 		stderr: &bytes.Buffer{},
 	}
-	opts := analysis.Options{Version: version}
+	dir, dirErr := os.Getwd()
+	if dirErr != nil {
+		t.Fatalf("getting working directory: %v", dirErr)
+	}
+	opts := analysis.Options{Dir: dir, Version: version}
 	// Load a config with extreme thresholds that cause classification
 	// to still work. Instead, we trigger a classify error by passing
 	// a nil config which runClassify handles gracefully. We need a
@@ -2506,7 +2689,7 @@ func TestRunQualityPerPackage_ClassifyError(t *testing.T) {
 	// with a bad package path instead.
 	reports, summary, err := runQualityPerPackage(
 		"github.com/nonexistent/totally-fake-package",
-		p, opts, nil, nil, nil)
+		dir, p, opts, nil, nil, nil)
 	if err == nil {
 		t.Fatal("expected error for nonexistent package")
 	}
@@ -4376,8 +4559,12 @@ func TestReportCmd_TestShortFlag(t *testing.T) {
 
 func TestAutoDetectMainPkg_MainPackage(t *testing.T) {
 	// "." resolves to cmd/gaze (package main) when tests run from this directory.
+	dir, dirErr := os.Getwd()
+	if dirErr != nil {
+		t.Fatalf("getting working directory: %v", dirErr)
+	}
 	enabled := false
-	autoDetectMainPkg(".", &enabled)
+	autoDetectMainPkg(dir, ".", &enabled)
 	if !enabled {
 		t.Error("autoDetectMainPkg did not enable includeUnexported for main package")
 	}
@@ -4385,8 +4572,12 @@ func TestAutoDetectMainPkg_MainPackage(t *testing.T) {
 
 func TestAutoDetectMainPkg_LibraryPackage(t *testing.T) {
 	// A library package path — should leave includeUnexported unchanged.
+	dir, dirErr := os.Getwd()
+	if dirErr != nil {
+		t.Fatalf("getting working directory: %v", dirErr)
+	}
 	enabled := false
-	autoDetectMainPkg("github.com/unbound-force/gaze/v2/internal/cliutil", &enabled)
+	autoDetectMainPkg(dir, "github.com/unbound-force/gaze/v2/internal/cliutil", &enabled)
 	if enabled {
 		t.Error("autoDetectMainPkg incorrectly enabled includeUnexported for library package")
 	}
@@ -4394,8 +4585,12 @@ func TestAutoDetectMainPkg_LibraryPackage(t *testing.T) {
 
 func TestAutoDetectMainPkg_AlreadyEnabled(t *testing.T) {
 	// When includeUnexported is already true, autoDetectMainPkg is a no-op.
+	dir, dirErr := os.Getwd()
+	if dirErr != nil {
+		t.Fatalf("getting working directory: %v", dirErr)
+	}
 	enabled := true
-	autoDetectMainPkg(".", &enabled)
+	autoDetectMainPkg(dir, ".", &enabled)
 	if !enabled {
 		t.Error("autoDetectMainPkg unexpectedly disabled includeUnexported")
 	}

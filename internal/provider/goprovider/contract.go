@@ -114,7 +114,7 @@ func (p *GoContractCoverageProvider) Build(
 type buildContractCoverageFuncDeps struct {
 	resolvePackagePaths func([]string, string, io.Writer) ([]string, error)
 	loadConfig          func(string, io.Writer) *config.GazeConfig
-	buildEffectsSetFn   func([]string, func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool
+	buildEffectsSetFn   func([]string, string, func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool
 	buildCoverageMapFn  func([]string, string, *config.GazeConfig, io.Writer, ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage)
 }
 
@@ -195,7 +195,7 @@ func buildContractCoverageFuncImpl(
 	// regardless of whether they have test coverage. Used to
 	// distinguish "no_test_coverage" from "no_effects_detected"
 	// when a function is absent from the coverage map.
-	effectsSet := buildEffects(pkgPaths, nil)
+	effectsSet := buildEffects(pkgPaths, moduleDir, nil)
 
 	// Build coverage map via quality pipeline.
 	ccDeps := contractCoverageDeps{
@@ -240,8 +240,13 @@ func buildContractCoverageFuncImpl(
 // returns a set of "shortPkg:qualifiedName" keys for functions that
 // have at least one detected side effect. Analysis errors for
 // individual packages are silently skipped (best-effort).
+//
+// Every per-package load resolves in moduleDir — it feeds
+// analysis.Options.Dir and loader.IsMainPkg — never the process
+// working directory (openspec analysis-root-argument, design D3).
 func buildEffectsSet(
 	pkgPaths []string,
+	moduleDir string,
 	loadAndAnalyzeFn func(string, analysis.Options) ([]taxonomy.AnalysisResult, error),
 ) map[string]bool {
 	if loadAndAnalyzeFn == nil {
@@ -250,7 +255,8 @@ func buildEffectsSet(
 	effectsSet := make(map[string]bool)
 	for _, pkgPath := range pkgPaths {
 		analysisOpts := analysis.Options{
-			IncludeUnexported: loader.IsMainPkg(pkgPath),
+			Dir:               moduleDir,
+			IncludeUnexported: loader.IsMainPkg(moduleDir, pkgPath),
 		}
 		results, err := loadAndAnalyzeFn(pkgPath, analysisOpts)
 		if err != nil {
@@ -351,7 +357,7 @@ func buildCoverageMap(
 type contractCoverageDeps struct {
 	loadAndAnalyze  func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)
 	classifyResults func([]taxonomy.AnalysisResult, string, string, *config.GazeConfig) []taxonomy.AnalysisResult
-	loadTestPkg     func(string) (*packages.Package, error)
+	loadTestPkg     func(dir, pkgPath string) (*packages.Package, error)
 	assess          func([]taxonomy.AnalysisResult, *packages.Package, quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error)
 	aiMapperFn      quality.AIMapperFunc
 }
@@ -374,6 +380,11 @@ type contractCoverageDeps struct {
 // The optional deps parameter enables dependency injection for
 // testing. When omitted (or when individual fields are nil),
 // production implementations are used as defaults.
+//
+// Every load the pipeline makes resolves in moduleDir — it feeds
+// analysis.Options.Dir, loader.IsMainPkg, and LoadTestPackage — never
+// the process working directory (openspec analysis-root-argument,
+// design D3).
 func analyzePackageCoverage(
 	pkgPath string,
 	moduleDir string,
@@ -400,7 +411,8 @@ func analyzePackageCoverage(
 	}
 
 	analysisOpts := analysis.Options{
-		IncludeUnexported: loader.IsMainPkg(pkgPath),
+		Dir:               moduleDir,
+		IncludeUnexported: loader.IsMainPkg(moduleDir, pkgPath),
 	}
 
 	// Step 1: Analyze (Spec 001).
@@ -428,7 +440,7 @@ func analyzePackageCoverage(
 	}
 
 	// Step 3: Load test package.
-	testPkg, err := d.loadTestPkg(pkgPath)
+	testPkg, err := d.loadTestPkg(moduleDir, pkgPath)
 	if err != nil {
 		// Test-package load failure: same cause-bearing warning channel
 		// (FR-005), still not SSA degradation (data-model.md §5).
@@ -489,7 +501,9 @@ func degradedDetail(pkgPath string, summary *taxonomy.PackageSummary) taxonomy.S
 
 // classifyResults runs classification on analysis results for a single
 // package. This is a simplified version of the cmd/gaze runClassify
-// that doesn't require the package-main logger or verbose mode.
+// that doesn't require the package-main logger or verbose mode. The
+// target-package load resolves in moduleDir, never the process working
+// directory (openspec analysis-root-argument, design D3).
 func classifyResults(
 	results []taxonomy.AnalysisResult,
 	pkgPath string,
@@ -497,7 +511,7 @@ func classifyResults(
 	cfg *config.GazeConfig,
 ) []taxonomy.AnalysisResult {
 	// Load the target package for AST access.
-	targetResult, err := loader.Load(pkgPath)
+	targetResult, err := loader.Load(moduleDir, pkgPath)
 	if err != nil {
 		return nil
 	}
@@ -519,8 +533,23 @@ func classifyResults(
 }
 
 // LoadTestPackage loads a Go package with test files for quality
-// assessment.
-func LoadTestPackage(pkgPath string) (*packages.Package, error) {
+// assessment, resolving pkgPath in dir: dir is passed to
+// packages.Config.Dir alongside Tests: true, so the go tool runs
+// inside dir and the process working directory never influences which
+// source is loaded (openspec analysis-root-argument, design D3).
+//
+// dir must be a non-empty directory path and the call fails closed on
+// an empty dir: go/packages would treat an empty Dir as the process
+// working directory, the silent cwd-dependence this signature exists
+// to remove. Callers that genuinely want the process working directory
+// must resolve it explicitly with os.Getwd and pass the result; a
+// relative dir likewise resolves against the process working directory
+// at call time, so pass an absolute path to keep the loaded source
+// independent of it.
+func LoadTestPackage(dir, pkgPath string) (*packages.Package, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("loading test package %q: dir must not be empty (an empty dir would silently resolve against the process working directory)", pkgPath)
+	}
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedFiles |
@@ -532,6 +561,7 @@ func LoadTestPackage(pkgPath string) (*packages.Package, error) {
 			packages.NeedTypesInfo |
 			packages.NeedTypesSizes,
 		Tests: true,
+		Dir:   dir,
 	}
 	pkgs, err := packages.Load(cfg, pkgPath)
 	if err != nil {
