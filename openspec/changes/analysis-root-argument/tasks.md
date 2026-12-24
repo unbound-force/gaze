@@ -10,17 +10,20 @@
 
 ## 1. Root resolution foundation (cmd/gaze)
 
-- [ ] 1.1 Add `resolveAnalysisRoot(flagValue string) (string, error)` to
-  `cmd/gaze/main.go` (design D2): empty input returns `os.Getwd()` with
-  today's `getting working directory` error wrapping; non-empty input
-  runs a pre-flight `os.Stat` (mirroring the `--coverprofile` FR-004/005
-  style) and fails with `--analysis-root %q: ...` for a missing path or
-  a non-directory — the value truncated to 200 runes before `%q` quoting
-  (AR-FR-001) — and returns the canonicalized path otherwise
-  (`filepath.Abs` then `filepath.EvalSymlinks`, falling back to the Abs
-  path with a warning when symlink evaluation fails). Add table-driven
-  tests (`TestResolveAnalysisRoot_*`) covering all four branches plus
-  the symlink case (TC-006, TC-009).
+- [ ] 1.1 Add `resolveAnalysisRoot` to `cmd/gaze/main.go` (design D2):
+  an omitted flag (cobra `Changed() == false`) returns `os.Getwd()` with
+  today's `getting working directory` error wrapping; a flag explicitly
+  set to an empty value fails pre-flight with an actionable error
+  (AR-FR-001 fail-closed rule); non-empty input runs a pre-flight
+  `os.Stat` (mirroring the `--coverprofile` FR-004/005 style) and fails
+  with `--analysis-root %q: ...` for a missing path or a non-directory —
+  the value truncated to 200 runes before `%q` quoting (AR-FR-001) — and
+  returns the canonicalized path otherwise (`filepath.Abs` then
+  `filepath.EvalSymlinks`, falling back to the Abs path with a warning
+  when symlink evaluation fails). Add table-driven tests
+  (`TestResolveAnalysisRoot_*`) covering all branches — omitted,
+  explicitly-empty, missing, non-directory, valid, symlink (TC-006,
+  TC-009).
 - [ ] 1.2 Add the `analysisRoot string` field to `crapParams`,
   `qualityParams`, and `reportParams`; register the `--analysis-root`
   flag on `newCrapCmd`, `newQualityCmd`, and `newReportCmd` with help

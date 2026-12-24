@@ -27,10 +27,14 @@ but is not a directory, MUST fail before any analysis runs, with an
 error that names the offending path. A value that cannot be inspected —
 for example, a directory the process lacks permission to stat — MUST
 likewise fail pre-flight, with the diagnostic preserving the underlying
-error text alongside the quoted value. The error rendering MUST be safe
-for terminals and step summaries: the offending value MUST be truncated
-to 200 runes and rendered in a losslessly-quoted form (Go `%q` style),
-so control characters and ANSI escape sequences in a flag value cannot
+error text alongside the quoted value. A flag value that is explicitly
+set but empty MUST fail pre-flight with an actionable error naming the
+flag: an empty expansion of an interpolated variable MUST NOT silently
+fall back to the working directory — only a genuinely omitted flag
+resolves to the working directory. The error rendering MUST be safe for
+terminals and step summaries: the offending value MUST be truncated to
+200 runes and rendered in a losslessly-quoted form (Go `%q` style), so
+control characters and ANSI escape sequences in a flag value cannot
 corrupt stderr, `$GITHUB_STEP_SUMMARY`, or review comments. Every
 diagnostic that embeds the flag value — the pre-flight error and the
 symlink-evaluation fallback warning alike — MUST use this same
@@ -96,7 +100,10 @@ diff — and the invocation working directory MUST NOT influence which
 source is analyzed. When the root directory contains no Go module (no
 `go.mod` at the root or any parent), a Go-native run MUST fail with an
 error that names the root and states that no Go module was found there,
-distinguishable from a no-packages-in-module error.
+distinguishable from a no-packages-in-module error. When
+`--gate-on-change` is set and the analysis root is not a git repository,
+the run MUST fail with an actionable error naming the root — the gate
+MUST NOT silently pass as an empty diff.
 
 #### Scenario: Package discovery follows the root
 
@@ -141,6 +148,16 @@ distinguishable from a no-packages-in-module error.
   `<root>`
 - **AND** the gate MUST NOT consider files under the invocation working
   directory
+
+#### Scenario: Gate-on-change against a non-git root fails actionably
+
+- **GIVEN** a directory `<root>` containing a Go module but no `.git`
+  directory
+- **WHEN** `gaze crap --analysis-root <root> --gate-on-change=staged
+  ./...` runs
+- **THEN** the run MUST fail with an error naming `<root>` and stating
+  that it is not a git repository
+- **AND** the gate MUST NOT silently pass as an empty diff
 
 #### Scenario: Root without a module fails actionably
 
@@ -247,8 +264,9 @@ markers from that directory, MUST append `--analysis-root <path>` to
 every `gaze` invocation it drives — forwarding the path as a discrete
 process argument, never through shell interpolation — and MUST prefer
 that directory's own `cmd/gaze` source when building Gaze from source.
-When the argument is absent, the agent MUST behave exactly as before
-this change.
+Diagnostics the agent renders that embed the path MUST use the same
+truncated, losslessly-quoted rendering as the CLI (AR-FR-001). When the
+argument is absent, the agent MUST behave exactly as before this change.
 
 #### Scenario: Agent forwards the root
 

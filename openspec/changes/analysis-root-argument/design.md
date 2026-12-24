@@ -138,8 +138,12 @@ Alternatives rejected:
 `resolveAnalysisRoot(flagValue string) (string, error)` in
 `cmd/gaze/main.go`:
 
-- Empty input → `os.Getwd()`, preserving today's behavior byte-for-byte
-  (including the `getting working directory` error text).
+- Omitted flag → `os.Getwd()`, preserving today's behavior byte-for-byte
+  (including the `getting working directory` error text). A flag
+  explicitly set to an empty value fails pre-flight — cobra's
+  `Changed()` distinguishes omitted from empty at the command layer, so
+  an interpolated empty variable in a review pipeline fails closed
+  instead of silently analyzing the wrong tree (AR-FR-001).
 - Non-empty input → `os.Stat` pre-flight (mirroring the `--coverprofile`
   FR-004/005 style): a missing path, a non-directory, or a value that
   cannot be stat'd (permission denied) fails with `--analysis-root %q:
@@ -252,7 +256,9 @@ module-root relativization — a latent inconsistency this change closes;
 `--gate-on-change` from the module root (today's overwhelmingly common
 case, and the only case CI exercises) is unchanged. The delta spec
 grounds this behavior in AR-FR-002's "Gate-on-change diff runs inside
-the root" scenario.
+the root" scenario. A root that is not a git repository fails the gate
+with an actionable error naming the root (AR-FR-002) — `GitDiffer`
+propagates the git failure rather than treating it as an empty diff.
 
 ### D7: gaze-reporter: parse, validate, detect, forward, build from the root
 
