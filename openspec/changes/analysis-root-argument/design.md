@@ -141,17 +141,20 @@ Alternatives rejected:
 - Empty input → `os.Getwd()`, preserving today's behavior byte-for-byte
   (including the `getting working directory` error text).
 - Non-empty input → `os.Stat` pre-flight (mirroring the `--coverprofile`
-  FR-004/005 style): a missing path or a non-directory fails with
-  `--analysis-root %q: ...` before any analysis starts, where the value
-  is truncated to 200 runes before `%q` quoting (the
-  `quality.SanitizeCause` precedent) so control characters and ANSI
-  escapes in a flag value cannot corrupt stderr, `$GITHUB_STEP_SUMMARY`,
-  or review comments (AR-FR-001). A value that passes validation is
-  canonicalized once here — `filepath.Abs` then `filepath.EvalSymlinks`,
-  falling back to the Abs path with a warning when symlink evaluation
-  fails — and every downstream consumer uses the canonical path, so two
-  filesystem names for the same tree produce identical reports
-  (AR-FR-001).
+  FR-004/005 style): a missing path, a non-directory, or a value that
+  cannot be stat'd (permission denied) fails with `--analysis-root %q:
+  ...` before any analysis starts — preserving the underlying `os.Stat`
+  error text alongside the quoted value — where the value is truncated
+  to 200 runes before `%q` quoting (the `quality.SanitizeCause`
+  precedent) so control characters and ANSI escapes in a flag value
+  cannot corrupt stderr, `$GITHUB_STEP_SUMMARY`, or review comments
+  (AR-FR-001). The symlink-evaluation fallback warning uses the same
+  truncated, quoted rendering (AR-FR-001). A value that passes
+  validation is canonicalized once here — `filepath.Abs` then
+  `filepath.EvalSymlinks`, falling back to the Abs path with a warning
+  when symlink evaluation fails — and every downstream consumer uses the
+  canonical path, so two filesystem names for the same tree produce
+  identical reports (AR-FR-001).
 
 Each command's `RunE` computes `base, err :=
 resolveAnalysisRoot(analysisRoot)` and substitutes `base` wherever
@@ -267,7 +270,9 @@ untouched:
    against the root (cwd when absent). Detection must not read the
    reviewer's checkout config while analyzing the head tree.
 4. **Forward** — every `gaze` invocation the agent drives (report in all
-   modes, the quality JSON pass) carries `--analysis-root <path>`.
+   modes, the quality JSON pass) carries `--analysis-root <path>`,
+   forwarded as a discrete exec argument and never through shell
+   interpolation (AR-FR-007).
 5. **Build** — binary resolution's build-from-source step checks
    `<root>/cmd/gaze/main.go` instead of the working directory's, so a
    review of a Gaze PR analyzes the head tree with the head tree's Gaze
