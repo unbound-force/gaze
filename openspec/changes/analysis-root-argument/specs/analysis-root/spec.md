@@ -40,13 +40,14 @@ diagnostic that embeds the flag value — the pre-flight error and the
 symlink-evaluation fallback warning alike — MUST use this same
 truncated, losslessly-quoted rendering. The resolved root MUST be the
 flag value canonicalized once at the analysis entry point —
-`filepath.Abs` followed by `filepath.EvalSymlinks`, falling back to the
-Abs path with a warning when symlink evaluation fails — so every
-downstream consumer uses one canonical path and two filesystem names for
-the same tree produce identical reports. The flag MUST NOT be added to
-any other `gaze` command. When the flag is omitted, the analysis root
-MUST be the process working directory, and every command MUST behave
-exactly as before this change.
+`filepath.Abs` followed by `filepath.EvalSymlinks` — so every downstream
+consumer uses one canonical path: when symlink evaluation succeeds, two
+filesystem names for the same tree produce identical reports. A value
+whose symlink evaluation fails is a degraded path, not a canonical one —
+the run proceeds against the Abs path with a warning. The flag MUST NOT
+be added to any other `gaze` command. When the flag is omitted, the
+analysis root MUST be the process working directory, and every command
+MUST behave exactly as before this change.
 
 #### Scenario: Flag omitted keeps current behavior
 
@@ -97,10 +98,14 @@ discovers MUST be resolved starting from `<dir>` — module-root
 discovery, package loading, coverage generation, side-effect,
 classification, and quality analysis, and the `--gate-on-change` VCS
 diff — and the invocation working directory MUST NOT influence which
-source is analyzed. When the root directory contains no Go module (no
-`go.mod` at the root or any parent), a Go-native run MUST fail with an
-error that names the root and states that no Go module was found there,
-distinguishable from a no-packages-in-module error. When
+source is analyzed. The resolved root MUST reach every one of those
+consumers through filesystem or discrete-process-argument APIs — a
+process working directory (`cmd.Dir`), `packages.Config.Dir`, or
+argument lists — and MUST NOT be interpolated into a shell command
+string in any consumer. When the root directory contains no Go module
+(no `go.mod` at the root or any parent), a Go-native run MUST fail with
+an error that names the root and states that no Go module was found
+there, distinguishable from a no-packages-in-module error. When
 `--gate-on-change` is set and the analysis root is not a git repository,
 the run MUST fail with an actionable error naming the root — the gate
 MUST NOT silently pass as an empty diff.
@@ -242,7 +247,11 @@ When `--analysis-root <dir>` is set together with `--analyzer` or
 `--language` on `gaze report` or `gaze quality`, the resolved root MUST
 be the session's module dir and MUST be forwarded to the analyzer as the
 existing `root_path` protocol parameter. The analyzer subprocess
-contract MUST NOT change.
+contract MUST NOT change. When `--analysis-root` is not set, the
+external path resolves to the working directory exactly as before this
+change — the report-language-dispatch requirement governs that case, and
+this requirement claims only the flag-set case, so the two requirements
+do not overlap.
 
 #### Scenario: Analyzer receives the root
 

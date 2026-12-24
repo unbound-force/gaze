@@ -140,10 +140,11 @@ follow-up change in the unbound-force repository
   baseline auto-detection read from `<dir>`; report paths render
   root-relative; `go test` runs with `<dir>` (or the module root found
   from it) as its working directory.
-- `--gate-on-change` now runs git in the resolved module dir instead of
-  the raw process working directory — for invocations from a module
-  subdirectory this aligns diff paths with score paths (a latent
-  inconsistency; noted in design D6).
+- With `--analysis-root <dir>` set, `--gate-on-change` runs git in the
+  resolved module dir instead of the raw process working directory;
+  flag-omitted runs keep today's gate behavior byte-for-byte (the
+  subdirectory diff quirk is pre-existing, out of scope; noted in design
+  D6).
 - `gaze quality` now populates `quality.Options.ModuleDir`, so
   SSA-degradation causes and sanitized paths render module-relative on
   the CLI path (report pipeline already did this).

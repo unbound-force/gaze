@@ -18,12 +18,15 @@
   `os.Stat` (mirroring the `--coverprofile` FR-004/005 style) and fails
   with `--analysis-root %q: ...` for a missing path or a non-directory —
   the value truncated to 200 runes before `%q` quoting (AR-FR-001) — and
-  returns the canonicalized path otherwise (`filepath.Abs` then
-  `filepath.EvalSymlinks`, falling back to the Abs path with a warning
-  when symlink evaluation fails). Add table-driven tests
-  (`TestResolveAnalysisRoot_*`) covering all branches — omitted,
-  explicitly-empty, missing, non-directory, valid, symlink (TC-006,
-  TC-009).
+  for a value that cannot be stat'd (permission denied; chmod-000
+  fixture, skipped when running as root), preserving the underlying stat
+  error text in the diagnostic; returns the canonicalized path otherwise
+  (`filepath.Abs` then `filepath.EvalSymlinks`, falling back to the Abs
+  path with a warning when symlink evaluation fails). Add table-driven
+  tests (`TestResolveAnalysisRoot_*`) covering all branches — omitted,
+  explicitly-empty, missing, non-directory, permission-denied, over-long
+  value (asserting the 200-rune truncation and `%q` rendering), valid,
+  symlink (TC-006, TC-009).
 - [ ] 1.2 Add the `analysisRoot string` field to `crapParams`,
   `qualityParams`, and `reportParams`; register the `--analysis-root`
   flag on `newCrapCmd`, `newQualityCmd`, and `newReportCmd` with help
@@ -84,18 +87,24 @@
   string` to `diff.GitDiffer` (`internal/diff/git.go`, empty = process
   working directory; set `cmd.Dir` when non-empty; `Differ` interface
   unchanged) and construct `&diff.GitDiffer{Dir: p.moduleDir}` in
-  `runCrap`. Add an `internal/diff` test asserting the diff runs in
-  `Dir` (temp git repo fixture) and update the existing `GitDiffer`
-  tests for the field's default no-Dir behavior.
+  `runCrap` only when `--analysis-root` was explicitly set — the
+  differ's `Dir` stays empty when the flag is omitted (today's exact
+  behavior). Add an `internal/diff` test asserting the diff runs in
+  `Dir` (temp git repo fixture), update the existing `GitDiffer` tests
+  for the field's default no-Dir behavior, and add a test asserting a
+  non-git `Dir` propagates git's failure (not an empty diff) so the gate
+  fails actionably naming the root (AR-FR-002).
 - [ ] 3.3 Add `cmd/gaze` crap integration tests (design D8): hermetic
   two-module test — `t.Chdir` scratch dir, root module in `t.TempDir()`
   with a known function and a pre-generated `--coverprofile` (avoids a
   nested `go test`), assert the root module's functions are reported
   with root-relative paths and the invocation dir's `.gaze.yaml` is not
   consulted (config at the root is); invalid-root pre-flight error test;
-  `--analysis-root` pointing at the cwd-derived module root produces
-  output byte-identical to the flag omitted (acceptance criterion 1 as
-  an executable contract).
+  no-module-root error test — `--analysis-root` at a `go.mod`-free tree
+  fails naming the root, distinguishable from a no-packages error
+  (AR-FR-002); `--analysis-root` pointing at the cwd-derived module root
+  produces output byte-identical to the flag omitted (acceptance
+  criterion 1 as an executable contract).
 
 ## 4. Command integration: gaze quality
 
@@ -187,9 +196,9 @@
   issues other than the expected advisories: the `originating_issue`
   metadata key (required by /uf.finale for PR-body issue threading;
   unrecognized — and ignored — by openspec) and the >500-character
-  requirement-text notices for AR-FR-001 and AR-FR-002 (house precedent:
-  merged change crap-coverage-join-collision carries the same class of
-  notice).
+  requirement-text notices for AR-FR-001, AR-FR-002, AR-FR-006, and
+  AR-FR-007 (house precedent: merged change crap-coverage-join-collision
+  carries the same class of notice).
 - [ ] 8.2 [P] CI parity per the CI Parity Gate (derive exact commands
   from `.github/workflows/test.yml` and
   `.github/workflows/mega-linter.yml`): at minimum `go build ./...`, `go
