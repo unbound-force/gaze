@@ -24,14 +24,20 @@ AR-FR-001
 `--analysis-root <dir>` flag. The flag value MUST be validated
 pre-flight: a value naming a path that does not exist, or that exists
 but is not a directory, MUST fail before any analysis runs, with an
-error that names the offending path. The error rendering MUST be safe
+error that names the offending path. A value that cannot be inspected —
+for example, a directory the process lacks permission to stat — MUST
+likewise fail pre-flight, with the diagnostic preserving the underlying
+error text alongside the quoted value. The error rendering MUST be safe
 for terminals and step summaries: the offending value MUST be truncated
 to 200 runes and rendered in a losslessly-quoted form (Go `%q` style),
 so control characters and ANSI escape sequences in a flag value cannot
-corrupt stderr, `$GITHUB_STEP_SUMMARY`, or review comments. The resolved
-root MUST be the flag value canonicalized once at the analysis entry
-point — `filepath.Abs` followed by `filepath.EvalSymlinks`, falling back
-to the Abs path with a warning when symlink evaluation fails — so every
+corrupt stderr, `$GITHUB_STEP_SUMMARY`, or review comments. Every
+diagnostic that embeds the flag value — the pre-flight error and the
+symlink-evaluation fallback warning alike — MUST use this same
+truncated, losslessly-quoted rendering. The resolved root MUST be the
+flag value canonicalized once at the analysis entry point —
+`filepath.Abs` followed by `filepath.EvalSymlinks`, falling back to the
+Abs path with a warning when symlink evaluation fails — so every
 downstream consumer uses one canonical path and two filesystem names for
 the same tree produce identical reports. The flag MUST NOT be added to
 any other `gaze` command. When the flag is omitted, the analysis root
@@ -238,9 +244,11 @@ The `gaze-reporter` agent MUST accept an optional `--analysis-root
 <path>` argument. When present, the agent MUST validate that the path is
 an existing directory, MUST read `.gaze.yaml` and project-language
 markers from that directory, MUST append `--analysis-root <path>` to
-every `gaze` invocation it drives, and MUST prefer that directory's own
-`cmd/gaze` source when building Gaze from source. When the argument is
-absent, the agent MUST behave exactly as before this change.
+every `gaze` invocation it drives — forwarding the path as a discrete
+process argument, never through shell interpolation — and MUST prefer
+that directory's own `cmd/gaze` source when building Gaze from source.
+When the argument is absent, the agent MUST behave exactly as before
+this change.
 
 #### Scenario: Agent forwards the root
 
