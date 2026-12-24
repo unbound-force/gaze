@@ -34,6 +34,7 @@ At least one package pattern is required. Use `./...` to analyze the entire modu
 | `--ai-mapper-model` | `string` | `""` | Model name for the AI mapper. Required when `--ai-mapper=ollama`. |
 | `--baseline` | `string` | `""` | Path to a baseline JSON file for comparison. Overrides auto-detection of `.gaze/baseline.json` and the `baseline.file` config value. Errors if the specified file does not exist. |
 | `--baseline-root` | `string` | `""` | Module root the baseline was generated under. Reconciles historical absolute-path baselines from relocated checkouts to module-relative paths before comparison. Inert when the baseline is module-relative or absent; no `.gaze.yaml` equivalent. See [Baseline path compatibility](#baseline-path-compatibility). |
+| `--analysis-root` | `string` | `""` (CWD) | Analyze this directory as if Gaze was started there: discovery — module root, packages, coverage, `.gaze.yaml`, auto-detected baseline, the external analyzer session root — follows it, while explicitly passed file-path flags (`--coverprofile`, `--baseline`, `--baseline-root`) and outputs still resolve from the invocation directory. See [Analysis root](#analysis-root). |
 | `--gate-on-change` | `string` | `""` | Fail if any function modified in the current changeset exceeds the CRAP threshold. Accepts a git ref (e.g., `origin/main`, `HEAD~3`) or `staged` for index-only changes. Requires `git` on PATH. |
 
 ## Configuration Interaction
@@ -72,6 +73,16 @@ Baseline detection order:
 3. Default `.gaze/baseline.json` → use if exists (skip silently if not found)
 
 See [Configuration Reference](../configuration.md) for full details on the `baseline` config section.
+
+## Analysis root
+
+`--analysis-root <dir>` makes the run behave as if Gaze had been started in `<dir>`: everything the run *discovers* — the module root, package patterns, coverage generation, `.gaze.yaml`, the auto-detected `.gaze/baseline.json`, and the external analyzer's session root — anchors to the resolved directory, and score paths render relative to it. In effect, `gaze crap --analysis-root X ./...` behaves like `(cd X && gaze crap ./...)`, with one exception below.
+
+The exception is explicitly passed file-path flags: `--coverprofile`, `--baseline`, and `--baseline-root` still resolve from the directory Gaze was invoked in. Do not confuse the two root flags — `--analysis-root` moves where analysis runs, while `--baseline-root` reconciles a baseline generated under a historical root. With `--analysis-root` set, `--gate-on-change` diffs the tree under the root. The same split applies to [`gaze report`](report.md#analysis-root) and [`gaze quality`](quality.md#analysis-root).
+
+The motivating use case is review automation: a pull request head materialized as a detached worktree under `.uf/review-head/<id>` can be gated in place, without a `cd` that would disturb the surrounding pipeline. Omitting the flag keeps working-directory behavior exactly as before.
+
+Only `gaze report`, `gaze crap`, and `gaze quality` accept the flag; `gaze analyze`, `gaze docscan`, and `gaze self-check` do not.
 
 ## Examples
 

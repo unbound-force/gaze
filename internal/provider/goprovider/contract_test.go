@@ -168,7 +168,7 @@ func TestBuildContractCoverageFuncImpl_PerPackageCauseCollection(t *testing.T) {
 		classifyResults: func(results []taxonomy.AnalysisResult, _ string, _ string, _ *config.GazeConfig) []taxonomy.AnalysisResult {
 			return results
 		},
-		loadTestPkg: func(pkgPath string) (*packages.Package, error) {
+		loadTestPkg: func(_ string, pkgPath string) (*packages.Package, error) {
 			return &packages.Package{PkgPath: pkgPath}, nil
 		},
 		assess: func(_ []taxonomy.AnalysisResult, testPkg *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
@@ -196,7 +196,7 @@ func TestBuildContractCoverageFuncImpl_PerPackageCauseCollection(t *testing.T) {
 		loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 			return config.DefaultConfig()
 		},
-		buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+		buildEffectsSetFn: func(_ []string, _ string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
 			return map[string]bool{"healthy:DoWork": true}
 		},
 		buildCoverageMapFn: func(pkgPaths []string, moduleDir string, gazeConfig *config.GazeConfig, w io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
@@ -326,7 +326,7 @@ func TestBuildContractCoverageFuncImpl_AllDegradedDerivation(t *testing.T) {
 				loadConfig: func(_ string, _ io.Writer) *config.GazeConfig {
 					return config.DefaultConfig()
 				},
-				buildEffectsSetFn: func(_ []string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
+				buildEffectsSetFn: func(_ []string, _ string, _ func(string, analysis.Options) ([]taxonomy.AnalysisResult, error)) map[string]bool {
 					return map[string]bool{"pkg:DoWork": true}
 				},
 				buildCoverageMapFn: coverageWith(tt.degradedPkgs, details),

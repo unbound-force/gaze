@@ -341,10 +341,10 @@ func fakeDepsSuccess() qualityPipelineDeps {
 		loadAndAnalyze: func(pattern string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 			return syntheticAnalysisResult(pattern, "Foo", &contractual), nil
 		},
-		classifyResults: func(results []taxonomy.AnalysisResult, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
+		classifyResults: func(results []taxonomy.AnalysisResult, _, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 			return results, nil
 		},
-		loadTestPkg: func(_ string) (*packages.Package, error) {
+		loadTestPkg: func(_, _ string) (*packages.Package, error) {
 			return &packages.Package{Name: "fake_test"}, nil
 		},
 		assess: func(_ []taxonomy.AnalysisResult, _ *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
@@ -419,7 +419,7 @@ func TestRunQualityForPackage_DI_EmptyResults(t *testing.T) {
 
 func TestRunQualityForPackage_DI_ClassifyError(t *testing.T) {
 	deps := fakeDepsSuccess()
-	deps.classifyResults = func(_ []taxonomy.AnalysisResult, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
+	deps.classifyResults = func(_ []taxonomy.AnalysisResult, _, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 		return nil, fmt.Errorf("classify failed")
 	}
 	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
@@ -436,7 +436,7 @@ func TestRunQualityForPackage_DI_ClassifyError(t *testing.T) {
 
 func TestRunQualityForPackage_DI_LoadTestError(t *testing.T) {
 	deps := fakeDepsSuccess()
-	deps.loadTestPkg = func(_ string) (*packages.Package, error) {
+	deps.loadTestPkg = func(_, _ string) (*packages.Package, error) {
 		return nil, fmt.Errorf("no test package found")
 	}
 	reports, degraded, _, skipped, _ := runQualityForPackage("fake/pkg", "/tmp", config.DefaultConfig(), nil, io.Discard, deps)
@@ -680,7 +680,7 @@ func TestRunQualityStep_DI_SSAPartialDegradation(t *testing.T) {
 	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
 		return []string{"fake/pkg1", "fake/pkg2"}, nil
 	}
-	deps.loadTestPkg = func(pkgPath string) (*packages.Package, error) {
+	deps.loadTestPkg = func(_, pkgPath string) (*packages.Package, error) {
 		return &packages.Package{Name: pkgPath, PkgPath: pkgPath}, nil
 	}
 	deps.assess = func(_ []taxonomy.AnalysisResult, testPkg *packages.Package, _ quality.Options) ([]taxonomy.QualityReport, *taxonomy.PackageSummary, error) {
@@ -770,7 +770,7 @@ func TestRunClassifyStep_DI_Success(t *testing.T) {
 			},
 		}}, nil
 	}
-	deps.classifyResults = func(results []taxonomy.AnalysisResult, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
+	deps.classifyResults = func(results []taxonomy.AnalysisResult, _, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 		return results, nil // passthrough — labels already set
 	}
 	result, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
@@ -876,7 +876,7 @@ func TestRunClassifyStep_DI_ClassifyErrorSkip(t *testing.T) {
 	deps.loadAndAnalyze = func(pattern string, _ analysis.Options) ([]taxonomy.AnalysisResult, error) {
 		return syntheticAnalysisResult(pattern, "Qux", &contractual), nil
 	}
-	deps.classifyResults = func(results []taxonomy.AnalysisResult, pkgPath string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
+	deps.classifyResults = func(results []taxonomy.AnalysisResult, pkgPath string, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 		if pkgPath == "fake/bad" {
 			return nil, fmt.Errorf("classify failed for bad pkg")
 		}

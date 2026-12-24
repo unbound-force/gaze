@@ -36,13 +36,27 @@ type Result struct {
 	Fset *token.FileSet
 }
 
-// Load loads a Go package at the given import path or file pattern.
-// It returns the loaded package result or an error if loading or
-// type-checking fails.
-func Load(pattern string) (*Result, error) {
+// Load loads a Go package at the given import path or file pattern,
+// resolving the pattern in dir: dir is passed to packages.Config.Dir,
+// so the go tool runs inside dir and the process working directory
+// never influences which source is loaded. dir must be a non-empty
+// directory path — go/packages treats an empty Dir as the process
+// working directory, the silent cwd-dependence this signature exists
+// to remove (openspec analysis-root-argument, design D3) — so an
+// empty dir fails with an error. Callers that genuinely want the
+// process working directory must resolve it explicitly with os.Getwd
+// and pass the result; a relative dir likewise resolves against the
+// process working directory at call time, so pass an absolute path to
+// keep the loaded source independent of it. It returns the loaded
+// package result or an error if loading or type-checking fails.
+func Load(dir, pattern string) (*Result, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("loading package %q: dir must not be empty (an empty dir would silently resolve against the process working directory)", pattern)
+	}
 	cfg := &packages.Config{
 		Mode:  LoadMode,
 		Tests: false,
+		Dir:   dir,
 	}
 
 	pkgs, err := packages.Load(cfg, pattern)
@@ -241,10 +255,21 @@ func allFilesExcluded(files []string, moduleDir string, exclude []string) bool {
 	return true
 }
 
-// IsMainPkg checks if a package path resolves to package main.
-// Uses a lightweight NeedName load mode for efficiency.
-func IsMainPkg(pkgPath string) bool {
-	cfg := &packages.Config{Mode: packages.NeedName}
+// IsMainPkg checks if a package path resolves to package main in dir,
+// which is passed to packages.Config.Dir so the check never depends on
+// the process working directory. Uses a lightweight NeedName load mode
+// for efficiency. An empty dir returns false without consulting the go
+// tool: go/packages would treat an empty Dir as the process working
+// directory, the silent cwd-dependence this signature removes (openspec
+// analysis-root-argument, design D3), so the answer for an unset
+// directory is deterministically "not main". Callers that genuinely
+// want the process working directory must resolve it explicitly with
+// os.Getwd.
+func IsMainPkg(dir, pkgPath string) bool {
+	if dir == "" {
+		return false
+	}
+	cfg := &packages.Config{Mode: packages.NeedName, Dir: dir}
 	pkgs, err := packages.Load(cfg, pkgPath)
 	if err != nil || len(pkgs) == 0 {
 		return false

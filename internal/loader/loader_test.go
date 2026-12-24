@@ -11,8 +11,10 @@ import (
 )
 
 func TestLoad_ValidPackage(t *testing.T) {
-	// Load the loader package itself (it's a valid Go package).
-	result, err := loader.Load("github.com/unbound-force/gaze/v2/internal/loader")
+	// Load the loader package itself (it's a valid Go package),
+	// resolved in the gaze module root rather than the test cwd.
+	root := findModuleRoot(t)
+	result, err := loader.Load(root, "github.com/unbound-force/gaze/v2/internal/loader")
 	if err != nil {
 		t.Fatalf("Load() failed: %v", err)
 	}
@@ -29,7 +31,8 @@ func TestLoad_ValidPackage(t *testing.T) {
 }
 
 func TestLoad_InvalidPattern(t *testing.T) {
-	_, err := loader.Load("github.com/nonexistent/package/that/does/not/exist")
+	root := findModuleRoot(t)
+	_, err := loader.Load(root, "github.com/nonexistent/package/that/does/not/exist")
 	if err == nil {
 		t.Error("expected error for nonexistent package")
 	}
@@ -90,20 +93,15 @@ func TestLoad_MultiPackagePattern_ReturnsFirst(t *testing.T) {
 	}
 
 	// Load with a wildcard pattern that resolves to multiple packages.
-	// Load should return the first package without error.
+	// Load should return the first package without error. The scratch
+	// cwd has no go.mod, so the wildcard can only resolve through dir.
 	root := findModuleRoot(t)
-	origDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("Chdir(%q): %v", root, err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origDir) })
+	scratch := t.TempDir()
+	t.Chdir(scratch)
 
-	result, err := loader.Load("./...")
+	result, err := loader.Load(root, "./...")
 	if err != nil {
-		t.Fatalf("Load(\"./...\") failed: %v", err)
+		t.Fatalf("Load(%q, \"./...\") failed: %v", root, err)
 	}
 	if result.Pkg == nil {
 		t.Fatal("expected non-nil Pkg when multiple packages resolve")
@@ -113,6 +111,99 @@ func TestLoad_MultiPackagePattern_ReturnsFirst(t *testing.T) {
 	}
 	if result.Pkg.PkgPath == "" {
 		t.Error("expected non-empty PkgPath on first resolved package")
+	}
+}
+
+// writeRootModule creates a small Go module under a temp directory: a
+// library package pkg with one exported function and a main package
+// cmd/tool. It returns the module root directory.
+func writeRootModule(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":           "module example.com/rootmod\n\ngo 1.21\n",
+		"pkg/greet.go":     "package pkg\n\n// Greet returns a greeting.\nfunc Greet() string { return \"hello\" }\n",
+		"cmd/tool/main.go": "package main\n\nfunc main() { println(\"hello\") }\n",
+	}
+	for name, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// TestLoad_ResolvesInDirWhileCwdElsewhere pins the dir contract
+// (AR-FR-002 at the loader level): a package must load with dir while
+// the process working directory points at a tree with no Go source.
+// If Load resolved against the cwd, the pattern could not resolve at
+// all from the module-free scratch directory.
+func TestLoad_ResolvesInDirWhileCwdElsewhere(t *testing.T) {
+	root := writeRootModule(t)
+
+	// The scratch cwd has no go.mod: resolution can only succeed
+	// through dir.
+	scratch := t.TempDir()
+	t.Chdir(scratch)
+
+	result, err := loader.Load(root, "example.com/rootmod/pkg")
+	if err != nil {
+		t.Fatalf("Load(%q, %q) failed: %v", root, "example.com/rootmod/pkg", err)
+	}
+	if result.Pkg == nil {
+		t.Fatal("expected non-nil Pkg")
+	}
+	if result.Pkg.PkgPath != "example.com/rootmod/pkg" {
+		t.Errorf("expected pkg path %q, got %q", "example.com/rootmod/pkg", result.Pkg.PkgPath)
+	}
+	if got := result.Pkg.Name; got != "pkg" {
+		t.Errorf("expected package name %q, got %q", "pkg", got)
+	}
+	// Full type information must come from the module in dir.
+	if result.Pkg.Types == nil || result.Pkg.Types.Scope().Lookup("Greet") == nil {
+		t.Error("expected exported function Greet in the loaded package scope")
+	}
+	if result.Fset == nil {
+		t.Error("expected non-nil Fset")
+	}
+}
+
+// TestLoad_EmptyDirErrors pins the fail-closed rule: an empty dir must
+// error rather than silently resolving against the process working
+// directory.
+func TestLoad_EmptyDirErrors(t *testing.T) {
+	for _, pattern := range []string{"./...", "example.com/rootmod/pkg"} {
+		_, err := loader.Load("", pattern)
+		if err == nil {
+			t.Fatalf("Load(\"\", %q) expected error for empty dir, got nil", pattern)
+		}
+		if !strings.Contains(err.Error(), "dir must not be empty") {
+			t.Errorf("error should state the empty-dir rule for pattern %q, got: %v", pattern, err)
+		}
+		if !strings.Contains(err.Error(), pattern) {
+			t.Errorf("error should name pattern %q, got: %v", pattern, err)
+		}
+	}
+}
+
+// TestLoad_DirWithoutModuleFails proves a dir with no go.mod fails
+// load with an error naming the missing module, rather than silently
+// succeeding or returning a zero-package result.
+func TestLoad_DirWithoutModuleFails(t *testing.T) {
+	noModule := t.TempDir()
+	scratch := t.TempDir()
+	t.Chdir(scratch)
+
+	_, err := loader.Load(noModule, "./...")
+	if err == nil {
+		t.Fatal("expected error loading ./... in a directory without go.mod")
+	}
+	if !strings.Contains(err.Error(), "main module") {
+		t.Errorf("error should name the missing module, got: %v", err)
 	}
 }
 
@@ -273,7 +364,8 @@ func TestIsMainPkg_Library(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow test: loads package via go/packages")
 	}
-	if loader.IsMainPkg("github.com/unbound-force/gaze/v2/internal/loader") {
+	root := findModuleRoot(t)
+	if loader.IsMainPkg(root, "github.com/unbound-force/gaze/v2/internal/loader") {
 		t.Error("expected library package to return false")
 	}
 }
@@ -282,8 +374,43 @@ func TestIsMainPkg_Main(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow test: loads package via go/packages")
 	}
-	if !loader.IsMainPkg("github.com/unbound-force/gaze/v2/cmd/gaze") {
+	root := findModuleRoot(t)
+	if !loader.IsMainPkg(root, "github.com/unbound-force/gaze/v2/cmd/gaze") {
 		t.Error("expected main package to return true")
+	}
+}
+
+// TestIsMainPkg_ResolvesInDirWhileCwdElsewhere pins the dir contract
+// for IsMainPkg: the check must resolve pkgPath in dir while the
+// process working directory points at a tree with no Go source.
+func TestIsMainPkg_ResolvesInDirWhileCwdElsewhere(t *testing.T) {
+	root := writeRootModule(t)
+	scratch := t.TempDir()
+	t.Chdir(scratch)
+
+	cases := []struct {
+		name    string
+		pkgPath string
+		want    bool
+	}{
+		{"main package in dir", "example.com/rootmod/cmd/tool", true},
+		{"library package in dir", "example.com/rootmod/pkg", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loader.IsMainPkg(root, tc.pkgPath); got != tc.want {
+				t.Errorf("IsMainPkg(%q, %q) = %v, want %v", root, tc.pkgPath, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestIsMainPkg_EmptyDirReturnsFalse pins the fail-closed rule: an
+// empty dir must never silently resolve against the process working
+// directory; the answer is deterministically false.
+func TestIsMainPkg_EmptyDirReturnsFalse(t *testing.T) {
+	if loader.IsMainPkg("", "example.com/rootmod/cmd/tool") {
+		t.Error("expected IsMainPkg with empty dir to return false")
 	}
 }
 

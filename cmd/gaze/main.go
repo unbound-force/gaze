@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	charmlog "github.com/charmbracelet/log"
 	"github.com/spf13/cobra"
@@ -166,23 +167,29 @@ type analyzeParams struct {
 	stderr                 io.Writer
 }
 
-// loadConfig loads the GazeConfig from the given path (or searches
-// the current directory if path is empty), then applies any CLI
-// threshold overrides. A threshold value of -1 means "not set"
-// (use config/default). Any other value overrides the loaded config.
+// loadConfig loads the GazeConfig from the given path, or — when path
+// is empty — discovers `.gaze.yaml` starting from searchDir: the search
+// walks up from searchDir to the enclosing Go module root
+// (loader.FindModuleRoot) and loads `.gaze.yaml` from there, falling
+// back to searchDir itself when no module root is found. searchDir is
+// the directory the analysis runs in, so discovered config follows the
+// analyzed tree rather than the invocation directory (openspec
+// analysis-root-argument, design D4, AR-FR-004); an empty searchDir
+// degrades to the process working directory for callers that have not
+// migrated. An explicit, non-empty path is opened as-is — resolved
+// against the process working directory, never searchDir — so only
+// discovery moves (AR-FR-005). CLI threshold overrides then apply: a
+// threshold value of -1 means "not set" (use config/default). Any
+// other value overrides the loaded config.
 //
 // Valid threshold values are in [1, 99]. The contractual threshold
 // must be strictly greater than the incidental threshold to prevent
 // degenerate classifications (e.g., contractual=0 would classify
 // every side effect as contractual regardless of signal strength).
-func loadConfig(path string, contractualThresh, incidentalThresh int) (*config.GazeConfig, error) {
+func loadConfig(path, searchDir string, contractualThresh, incidentalThresh int) (*config.GazeConfig, error) {
 	if path == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return config.DefaultConfig(), nil
-		}
-		configDir := cwd
-		if moduleRoot, findErr := loader.FindModuleRoot(cwd); findErr == nil {
+		configDir := searchDir
+		if moduleRoot, findErr := loader.FindModuleRoot(searchDir); findErr == nil {
 			configDir = moduleRoot
 		}
 		path = filepath.Join(configDir, ".gaze.yaml")
@@ -271,7 +278,7 @@ func runAnalyze(p analyzeParams) error {
 			incidentalThresh = -1
 		}
 		var cfgErr error
-		cfg, cfgErr = loadConfig(p.configPath, contractualThresh, incidentalThresh)
+		cfg, cfgErr = loadConfig(p.configPath, moduleDir, contractualThresh, incidentalThresh)
 		if cfgErr != nil {
 			return fmt.Errorf("loading config: %w", cfgErr)
 		}
@@ -289,11 +296,12 @@ func runAnalyze(p analyzeParams) error {
 	var allResults []taxonomy.AnalysisResult
 	for _, pkgPath := range pkgPaths {
 		opts := analysis.Options{
+			Dir:               moduleDir,
 			IncludeUnexported: p.includeUnexported,
 			FunctionFilter:    p.function,
 			Version:           version,
 		}
-		autoDetectMainPkg(pkgPath, &opts.IncludeUnexported)
+		autoDetectMainPkg(moduleDir, pkgPath, &opts.IncludeUnexported)
 
 		logger.Info("analyzing package", "pkg", pkgPath)
 		results, loadErr := analysis.LoadAndAnalyze(pkgPath, opts)
@@ -304,7 +312,7 @@ func runAnalyze(p analyzeParams) error {
 		// Classify per package — each package needs its own target
 		// package AST for accurate classification signals.
 		if p.classify && len(results) > 0 {
-			classified, clErr := runClassify(results, pkgPath, cfg, p.verbose, modPkgs)
+			classified, clErr := runClassify(results, pkgPath, moduleDir, cfg, p.verbose, modPkgs)
 			if clErr != nil {
 				return fmt.Errorf("classification of %s: %w", pkgPath, clErr)
 			}
@@ -384,17 +392,23 @@ func runAnalyze(p analyzeParams) error {
 // metadata warning noting that document-enhanced classification
 // is not applied (the gaze-reporter agent handles that in full mode).
 //
+// moduleDir is the directory the target package loads in: it is
+// passed to loader.Load so package resolution never depends on the
+// process working directory (openspec analysis-root-argument, design
+// D3).
+//
 // When modPkgs is non-nil, it is used directly for caller/interface
 // analysis. When nil, the module is loaded from the working directory.
 func runClassify(
 	results []taxonomy.AnalysisResult,
 	pkgPath string,
+	moduleDir string,
 	cfg *config.GazeConfig,
 	verbose bool,
 	modPkgs []*packages.Package,
 ) ([]taxonomy.AnalysisResult, error) {
 	// Load the target package for AST access.
-	targetResult, err := loader.Load(pkgPath)
+	targetResult, err := loader.Load(moduleDir, pkgPath)
 	if err != nil {
 		return nil, fmt.Errorf("loading target package: %w", err)
 	}
@@ -525,11 +539,19 @@ type crapParams struct {
 	aiMapperModel          string
 	baselinePath           string
 	baselineRoot           string
+	analysisRoot           string
 	analyzerFlag           string
 	languageFlag           string
 	gateOnChange           string
 	stdout                 io.Writer
 	stderr                 io.Writer
+
+	// analysisRootSet is true when --analysis-root was explicitly provided
+	// on the command line (via cmd.Flags().Changed). An omitted flag keeps
+	// the cwd-seeded moduleDir byte-identical to before the flag existed;
+	// an explicitly set value — including an explicitly empty one — is
+	// resolved and validated by runCrap pre-flight (AR-FR-001, design D2).
+	analysisRootSet bool
 
 	// thresholdSet is true when any threshold flag was explicitly
 	// provided on the command line (via cmd.Flags().Changed). Used
@@ -572,6 +594,24 @@ validating output or generating client types.`,
 func runCrap(p crapParams) error {
 	if err := cliutil.ValidateFormat(p.format, "html"); err != nil {
 		return err
+	}
+
+	// Resolve the analysis root (design D2, AR-FR-001/002): an explicitly
+	// set --analysis-root is validated and canonicalized pre-flight and
+	// replaces the working-directory seed p.moduleDir carries from
+	// newCrapCmd, so the module-root narrowing below, config discovery,
+	// baseline auto-detect, exclude, contract-coverage prebuild, and
+	// crap.Analyze all start from the root — and the external-analyzer
+	// session receives it in place of the working directory. An omitted
+	// flag runs none of this code: the cwd seed flows on byte-identically
+	// to before the flag existed, and moduleDir stays the injection seam
+	// for directly constructed test params.
+	if p.analysisRootSet {
+		root, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
+		if err != nil {
+			return err
+		}
+		p.moduleDir = root
 	}
 
 	// External analyzer path: when --analyzer or --language is set,
@@ -663,7 +703,19 @@ func runCrap(p crapParams) error {
 	if p.gateOnChange != "" {
 		differ := p.differ
 		if differ == nil {
-			differ = &diff.GitDiffer{}
+			// Design D6: when --analysis-root was explicitly set, run the
+			// gate's git diff inside the analysis root (p.moduleDir holds
+			// the module root resolved from it), so the gate compares the
+			// analyzed tree — a cwd-bound diff would compare the invocation
+			// tree's paths against score paths relativized against the
+			// analysis root, silently wrong gate results. Flag-omitted runs
+			// keep the empty Dir (process working directory), byte-identical
+			// to before the flag existed.
+			if p.analysisRootSet {
+				differ = &diff.GitDiffer{Dir: p.moduleDir}
+			} else {
+				differ = &diff.GitDiffer{}
+			}
 		}
 		diffOutput, err := differ.Diff(p.gateOnChange)
 		if err != nil {
@@ -1057,8 +1109,11 @@ func openAndLoadBaseline(path string) (*crap.Report, error) {
 // autoDetectMainPkg enables unexported function inclusion when the
 // package path identifies a main package. This avoids requiring users
 // to pass --include-unexported explicitly for package main targets.
-func autoDetectMainPkg(pkgPath string, includeUnexported *bool) {
-	if !*includeUnexported && loader.IsMainPkg(pkgPath) {
+// moduleDir is the directory the package resolves in: it is passed to
+// loader.IsMainPkg so the check never depends on the process working
+// directory (openspec analysis-root-argument, design D3).
+func autoDetectMainPkg(moduleDir, pkgPath string, includeUnexported *bool) {
+	if !*includeUnexported && loader.IsMainPkg(moduleDir, pkgPath) {
 		*includeUnexported = true
 		logger.Info("package main detected, including unexported functions", "pkg", pkgPath)
 	}
@@ -1211,6 +1266,7 @@ func newCrapCmd() *cobra.Command {
 		aiMapperModel          string
 		baselinePath           string
 		baselineRoot           string
+		analysisRoot           string
 		gateOnChange           string
 		analyzerFlag           string
 		languageFlag           string
@@ -1254,6 +1310,8 @@ automatically.`,
 				aiMapperModel:          aiMapperModel,
 				baselinePath:           baselinePath,
 				baselineRoot:           baselineRoot,
+				analysisRoot:           analysisRoot,
+				analysisRootSet:        cmd.Flags().Changed("analysis-root"),
 				gateOnChange:           gateOnChange,
 				analyzerFlag:           analyzerFlag,
 				languageFlag:           languageFlag,
@@ -1286,6 +1344,8 @@ automatically.`,
 		"path to baseline file for comparison")
 	cmd.Flags().StringVar(&baselineRoot, "baseline-root", "",
 		"module root the baseline was generated under (reconciles historical absolute-path baselines from relocated checkouts)")
+	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
+		"analyze this directory as if gaze was started there; module/package/coverage/config discovery follows it, while explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config) and outputs still resolve from the invocation directory")
 	cmd.Flags().StringVar(&gateOnChange, "gate-on-change", "",
 		"fail if changed functions exceed CRAP or GazeCRAP threshold (git ref or 'staged')")
 	cmd.Flags().StringVar(&analyzerFlag, "analyzer", "",
@@ -1316,17 +1376,22 @@ func runDocscan(p docscanParams) error {
 		ctx = context.Background()
 	}
 
-	cfg, err := loadConfig(p.configPath, -1, -1)
+	// Determine the working directory the config search and
+	// module-root walk start from. docscan is outside the
+	// --analysis-root flag surface (design D5), so both keep their
+	// cwd-derived dir verbatim.
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+
+	cfg, err := loadConfig(p.configPath, cwd, -1, -1)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
 	// Determine the repo root: walk up from the package directory
 	// to find the go.mod file, defaulting to cwd.
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "."
-	}
 	repoRoot := cwd
 	if root, findErr := loader.FindModuleRoot(cwd); findErr == nil {
 		repoRoot = root
@@ -1465,6 +1530,7 @@ type qualityParams struct {
 	verbose              bool
 	includeUnexported    bool
 	configPath           string
+	analysisRoot         string
 	contractualThresh    int
 	incidentalThresh     int
 	minContractCoverage  int
@@ -1475,6 +1541,15 @@ type qualityParams struct {
 	languageFlag         string
 	stdout               io.Writer
 	stderr               io.Writer
+
+	// analysisRootSet is true when --analysis-root was explicitly provided
+	// on the command line (via cmd.Flags().Changed). An omitted flag keeps
+	// runQuality seeding moduleDir from the working directory,
+	// byte-identical to before the flag existed; an explicitly set value —
+	// including an explicitly empty one — is resolved and validated
+	// pre-flight on both the native and external paths (AR-FR-002,
+	// design D2).
+	analysisRootSet bool
 }
 
 // runQuality is the extracted, testable body of the quality command.
@@ -1491,12 +1566,19 @@ func runQuality(p qualityParams) error {
 		return runQualityWithExternalAnalyzer(p)
 	}
 
-	// Resolve package patterns to concrete package paths.
-	moduleDir, err := os.Getwd()
+	// Resolve the analysis root (design D2, AR-FR-002): an omitted flag
+	// keeps today's behavior byte-for-byte — resolveAnalysisRoot returns
+	// the process working directory with the same error wrapping — while
+	// an explicitly set --analysis-root is validated and canonicalized
+	// pre-flight and seeds every discovery path below: pattern
+	// resolution, exclude filtering, module loading, and the per-package
+	// quality pipeline.
+	moduleDir, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
 	if err != nil {
-		return fmt.Errorf("getting working directory: %w", err)
+		return err
 	}
 
+	// Resolve package patterns to concrete package paths.
 	pkgPaths, err := loader.ResolvePackagePaths(p.patterns, moduleDir, p.stderr)
 	if err != nil {
 		return fmt.Errorf("resolving package patterns: %w", err)
@@ -1505,7 +1587,7 @@ func runQuality(p qualityParams) error {
 		return fmt.Errorf("no packages found for patterns %v", p.patterns)
 	}
 
-	cfg, cfgErr := loadQualityConfig(p)
+	cfg, cfgErr := loadQualityConfig(p, moduleDir)
 	if cfgErr != nil {
 		return cfgErr
 	}
@@ -1528,14 +1610,15 @@ func runQuality(p qualityParams) error {
 
 	for _, pkgPath := range pkgPaths {
 		opts := analysis.Options{
+			Dir:               moduleDir,
 			IncludeUnexported: p.includeUnexported,
 			Version:           version,
 		}
 
-		autoDetectMainPkg(pkgPath, &opts.IncludeUnexported)
+		autoDetectMainPkg(moduleDir, pkgPath, &opts.IncludeUnexported)
 
 		reports, summary, perPkgErr := runQualityPerPackage(
-			pkgPath, p, opts, cfg, modPkgs, aiMapperFn)
+			pkgPath, moduleDir, p, opts, cfg, modPkgs, aiMapperFn)
 		if perPkgErr != nil {
 			return perPkgErr
 		}
@@ -1589,9 +1672,14 @@ func runQualityWithExternalAnalyzer(p qualityParams) error {
 			"the external analyzer controls its own function visibility")
 	}
 
-	moduleDir, err := os.Getwd()
+	// Resolve the analysis root (design D2, AR-FR-006): an omitted flag
+	// keeps the working-directory behavior byte-for-byte; an explicitly
+	// set --analysis-root is validated pre-flight and reaches the
+	// external session in place of the working directory — as the
+	// session's root_path and the test_mapping root argument.
+	moduleDir, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
 	if err != nil {
-		return fmt.Errorf("getting working directory: %w", err)
+		return err
 	}
 
 	session, providers, err := initExternalSession(
@@ -1731,8 +1819,21 @@ func mergeSummaries(summaries []*taxonomy.PackageSummary) *taxonomy.PackageSumma
 	return merged
 }
 
-// loadTestPackage loads a Go package with test files included.
-func loadTestPackage(pkgPath string) (*packages.Package, error) {
+// loadTestPackage loads a Go package with test files included,
+// resolving pkgPath in dir: dir is passed to packages.Config.Dir
+// alongside Tests: true, so the go tool runs inside dir and the
+// process working directory never influences which source is loaded
+// (openspec analysis-root-argument, design D3).
+//
+// dir must be a non-empty directory path and the call fails closed on
+// an empty dir: go/packages would treat an empty Dir as the process
+// working directory, the silent cwd-dependence this signature exists
+// to remove. Callers that genuinely want the process working directory
+// must resolve it explicitly with os.Getwd and pass the result.
+func loadTestPackage(dir, pkgPath string) (*packages.Package, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("loading test package %q: dir must not be empty (an empty dir would silently resolve against the process working directory)", pkgPath)
+	}
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedFiles |
@@ -1744,6 +1845,7 @@ func loadTestPackage(pkgPath string) (*packages.Package, error) {
 			packages.NeedTypesInfo |
 			packages.NeedTypesSizes,
 		Tests: true,
+		Dir:   dir,
 	}
 	pkgs, err := packages.Load(cfg, pkgPath)
 	if err != nil {
@@ -1784,7 +1886,10 @@ func loadTestPackage(pkgPath string) (*packages.Package, error) {
 
 // loadQualityConfig normalizes threshold values (0 → -1 for "unset")
 // and loads the classify config from the config file or defaults.
-func loadQualityConfig(p qualityParams) (*config.GazeConfig, error) {
+// searchDir is the analysis root: empty-path `.gaze.yaml` discovery
+// starts there, so discovered config follows the analyzed tree
+// (design D4, AR-FR-004).
+func loadQualityConfig(p qualityParams, searchDir string) (*config.GazeConfig, error) {
 	contractualThresh := p.contractualThresh
 	if contractualThresh == 0 {
 		contractualThresh = -1
@@ -1793,7 +1898,7 @@ func loadQualityConfig(p qualityParams) (*config.GazeConfig, error) {
 	if incidentalThresh == 0 {
 		incidentalThresh = -1
 	}
-	cfg, err := loadConfig(p.configPath, contractualThresh, incidentalThresh)
+	cfg, err := loadConfig(p.configPath, searchDir, contractualThresh, incidentalThresh)
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
@@ -1869,8 +1974,15 @@ func writeQualityReport(p qualityParams, reports []taxonomy.QualityReport, summa
 // or no analyzable functions (graceful skip). Returns a non-nil error
 // only for genuine failures (analysis errors, classification errors,
 // assessment errors).
+//
+// moduleDir is the directory the pipeline's package loads resolve in:
+// it is passed to runClassify and loadTestPackage, and opts.Dir
+// governs the analysis load, so resolution never depends on the
+// process working directory (openspec analysis-root-argument, design
+// D3).
 func runQualityPerPackage(
 	pkgPath string,
+	moduleDir string,
 	p qualityParams,
 	opts analysis.Options,
 	cfg *config.GazeConfig,
@@ -1889,13 +2001,13 @@ func runQualityPerPackage(
 
 	// Classify side effects.
 	var err error
-	results, err = runClassify(results, pkgPath, cfg, p.verbose, modPkgs)
+	results, err = runClassify(results, pkgPath, moduleDir, cfg, p.verbose, modPkgs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("classification of %s: %w", pkgPath, err)
 	}
 
 	// Load the test package with test files.
-	testPkg, testErr := loadTestPackage(pkgPath)
+	testPkg, testErr := loadTestPackage(moduleDir, pkgPath)
 	if testErr != nil {
 		// Skip packages without tests gracefully.
 		logger.Warn("skipping package without tests", "pkg", pkgPath, "err", testErr)
@@ -1903,11 +2015,19 @@ func runQualityPerPackage(
 	}
 
 	// Assess test quality.
+	// ModuleDir scopes quality.SanitizeCause's path relativization in the
+	// SSA-degradation diagnostics — the same wiring as the report
+	// pipeline's runQualityForPackage — so causes render module-relative
+	// instead of the <path> scrub. It also holds for an omitted
+	// --analysis-root (moduleDir is the working directory then): a strict
+	// improvement over the empty value the CLI path carried before
+	// (openspec analysis-root-argument, design D4).
 	qualOpts := quality.Options{
 		TargetFunc: p.targetFunc,
 		Verbose:    p.verbose,
 		Version:    version,
 		Stderr:     p.stderr,
+		ModuleDir:  moduleDir,
 	}
 	if aiMapperFn != nil {
 		qualOpts.AIMapperFunc = aiMapperFn
@@ -2062,6 +2182,7 @@ func newQualityCmd() *cobra.Command {
 		verbose              bool
 		includeUnexported    bool
 		configPath           string
+		analysisRoot         string
 		contractualThresh    int
 		incidentalThresh     int
 		minContractCoverage  int
@@ -2084,7 +2205,7 @@ including ./... wildcards.
 
 Packages without test files are skipped with a warning.`,
 		Args: cobra.MinimumNArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQuality(qualityParams{
 				patterns:             args,
 				format:               format,
@@ -2092,6 +2213,8 @@ Packages without test files are skipped with a warning.`,
 				verbose:              verbose,
 				includeUnexported:    includeUnexported,
 				configPath:           configPath,
+				analysisRoot:         analysisRoot,
+				analysisRootSet:      cmd.Flags().Changed("analysis-root"),
 				contractualThresh:    contractualThresh,
 				incidentalThresh:     incidentalThresh,
 				minContractCoverage:  minContractCoverage,
@@ -2116,6 +2239,8 @@ Packages without test files are skipped with a warning.`,
 		"include unexported functions")
 	cmd.Flags().StringVar(&configPath, "config", "",
 		"path to .gaze.yaml config file (default: search CWD)")
+	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
+		"analyze this directory as if gaze was started there; module/package/coverage/config discovery follows it, while explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config) and outputs still resolve from the invocation directory")
 	cmd.Flags().IntVar(&contractualThresh, "contractual-threshold", -1,
 		"override contractual confidence threshold (default: from config or 80)")
 	cmd.Flags().IntVar(&incidentalThresh, "incidental-threshold", -1,
@@ -2269,6 +2394,15 @@ type reportParams struct {
 	coverProfile        string
 	analyzerFlag        string
 	languageFlag        string
+	analysisRoot        string
+	// analysisRootSet is true when --analysis-root was explicitly provided
+	// on the command line (via cmd.Flags().Changed). An omitted flag keeps
+	// resolveReportModuleDir seeding from the working directory,
+	// byte-identical to before the flag existed; an explicitly set value —
+	// including an explicitly empty one — is resolved and validated
+	// pre-flight and substitutes for that seed on both the native and
+	// external paths (AR-FR-002/006, design D2).
+	analysisRootSet bool
 	// testShort passes -short to internal go test invocations when true.
 	testShort bool
 	// sections lists the report sections to analyze and render. An empty
@@ -2426,23 +2560,124 @@ func printIgnoredPromptNotice(moduleDir string, stderr io.Writer) {
 	_, _ = fmt.Fprintln(stderr, ignoredPromptNotice)
 }
 
+// maxAnalysisRootRunes bounds a --analysis-root flag value embedded in a
+// diagnostic (AR-FR-001): every error or warning that embeds the value
+// truncates it to this many runes before %q quoting, mirroring the
+// quality.SanitizeCause cap (the truncation marker counts inside the cap).
+const maxAnalysisRootRunes = 200
+
+// analysisRootEllipsis (U+2026) marks a truncated --analysis-root value.
+const analysisRootEllipsis = "…"
+
+// truncateForDiagnostic caps a flag value at maxAnalysisRootRunes runes for
+// embedding in a --analysis-root error or warning. The value is otherwise
+// unaltered: %q quoting (applied by the caller) renders any control
+// characters or ANSI escape sequences harmlessly, and the rune cap bounds the
+// diagnostic length so an over-long value cannot flood stderr or
+// $GITHUB_STEP_SUMMARY (AR-FR-001, the quality.SanitizeCause precedent).
+func truncateForDiagnostic(value string) string {
+	if utf8.RuneCountInString(value) <= maxAnalysisRootRunes {
+		return value
+	}
+	r := []rune(value)
+	return string(r[:maxAnalysisRootRunes-1]) + analysisRootEllipsis
+}
+
+// resolveAnalysisRoot resolves the analysis root for the optional
+// --analysis-root flag (design D2, AR-FR-001). An omitted flag (explicitlySet
+// false — cobra's Changed() == false at the command layer; flagValue is then
+// ignored) returns the process working directory with today's error wrapping,
+// keeping flag-omitted runs byte-identical to before this change. A flag
+// explicitly set to an empty value fails pre-flight — an empty expansion of an
+// interpolated variable must not silently analyze the wrong tree — and a
+// non-empty value is stat'd pre-flight (mirroring the --coverprofile
+// FR-004/005 style): a missing path, a value that cannot be stat'd (the
+// underlying os.Stat error text preserved), or a non-directory fails before
+// any analysis starts. Every diagnostic embedding the value uses the
+// truncateForDiagnostic rendering. A value that passes validation is
+// canonicalized once here — filepath.Abs then filepath.EvalSymlinks — so every
+// downstream consumer uses one canonical path; when symlink evaluation fails
+// the run proceeds against the Abs path with a warning written to stderr (a
+// nil stderr suppresses the warning).
+func resolveAnalysisRoot(flagValue string, explicitlySet bool, stderr io.Writer) (string, error) {
+	return resolveAnalysisRootWithEval(flagValue, explicitlySet, stderr, filepath.EvalSymlinks)
+}
+
+// resolveAnalysisRootWithEval is the testable core of resolveAnalysisRoot;
+// evalSymlinks is injectable because the degraded fallback — symlink
+// evaluation failing after a successful stat — is reachable in production only
+// through a filesystem race, never deterministically.
+func resolveAnalysisRootWithEval(flagValue string, explicitlySet bool, stderr io.Writer, evalSymlinks func(string) (string, error)) (string, error) {
+	if !explicitlySet {
+		// An omitted flag keeps today's behavior byte-for-byte: the
+		// process working directory with today's error wrapping.
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("getting working directory: %w", err)
+		}
+		return cwd, nil
+	}
+	if flagValue == "" {
+		// Fail closed (AR-FR-001): an explicitly empty value — e.g. the
+		// empty expansion of an interpolated variable in a review
+		// pipeline — must not silently fall back to the working
+		// directory and analyze the wrong tree.
+		return "", fmt.Errorf("--analysis-root was set to an empty value: pass a directory path, or omit the flag to analyze the working directory")
+	}
+	// Pre-flight validation mirroring the --coverprofile FR-004/005 style:
+	// an invalid root produces a hard exit before any analysis starts,
+	// preserving the underlying os.Stat error text alongside the quoted
+	// value.
+	info, statErr := os.Stat(flagValue)
+	if statErr != nil {
+		return "", fmt.Errorf("--analysis-root %q: %w", truncateForDiagnostic(flagValue), statErr)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("--analysis-root %q: not a directory", truncateForDiagnostic(flagValue))
+	}
+	// Canonicalize once at the analysis entry point (AR-FR-001) so two
+	// filesystem names for the same tree produce identical reports.
+	absPath, absErr := filepath.Abs(flagValue)
+	if absErr != nil {
+		return "", fmt.Errorf("--analysis-root %q: %w", truncateForDiagnostic(flagValue), absErr)
+	}
+	canonical, evalErr := evalSymlinks(absPath)
+	if evalErr != nil {
+		// A value whose symlink evaluation fails is a degraded path, not
+		// a canonical one: proceed against the Abs path with a warning,
+		// rendered with the same truncated, quoted form (AR-FR-001).
+		if stderr != nil {
+			_, _ = fmt.Fprintf(stderr,
+				"warning: --analysis-root %q: symlink evaluation failed: %v; using the absolute path as the analysis root\n",
+				truncateForDiagnostic(flagValue), evalErr)
+		}
+		return absPath, nil
+	}
+	return canonical, nil
+}
+
 // resolveReportModuleDir resolves the directory the analysis runs from: the
-// working directory for external analyzers (the project may not be a Go
-// module) and the Go module root otherwise. Either --analyzer or --language
-// alone selects the external path; --language alone triggers tier-3
-// PATH-convention discovery (gaze-analyzer-<language>), matching
+// resolved analysis root for external analyzers (returned verbatim — the
+// project may not be a Go module) and the Go module root found from the
+// analysis root otherwise. The base dir comes from resolveAnalysisRoot
+// (design D2, AR-FR-001/002/006): an omitted --analysis-root is the process
+// working directory — byte-identical to before the flag existed — while an
+// explicitly set value is validated and canonicalized pre-flight and
+// substitutes for the working-directory seed. Either --analyzer or
+// --language alone selects the external path; --language alone triggers
+// tier-3 PATH-convention discovery (gaze-analyzer-<language>), matching
 // runCrap/runQuality/runDocscan.
 func resolveReportModuleDir(p reportParams) (string, error) {
-	cwd, err := os.Getwd()
+	base, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
 	if err != nil {
-		cwd = "."
+		return "", err
 	}
 
 	if p.analyzerFlag != "" || p.languageFlag != "" {
-		return cwd, nil
+		return base, nil
 	}
 
-	moduleDir, findErr := loader.FindModuleRoot(cwd)
+	moduleDir, findErr := loader.FindModuleRoot(base)
 	if findErr != nil {
 		return "", fmt.Errorf("finding module root: %w", findErr)
 	}
@@ -2781,6 +3016,7 @@ func newReportCmd() *cobra.Command {
 		coverProfile  string
 		analyzerFlag  string
 		languageFlag  string
+		analysisRoot  string
 		testShortFlag bool
 		sectionsFlag  []string
 
@@ -2841,6 +3077,8 @@ Examples:
 				coverProfile:        coverProfile,
 				analyzerFlag:        analyzerFlag,
 				languageFlag:        languageFlag,
+				analysisRoot:        analysisRoot,
+				analysisRootSet:     cmd.Flags().Changed("analysis-root"),
 				testShort:           testShortFlag,
 				sections:            sectionsFlag,
 				now:                 time.Now,
@@ -2867,6 +3105,8 @@ Examples:
 	cmd.Flags().StringVar(&coverProfile, "coverprofile", "", "path to a pre-generated coverage profile (skips internal go test run)")
 	cmd.Flags().StringVar(&analyzerFlag, "analyzer", "", "external analyzer binary (e.g., snake-eyes)")
 	cmd.Flags().StringVar(&languageFlag, "language", "", "target language for analyzer discovery (e.g., python)")
+	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
+		"analyze this directory as if gaze was started there; module/package/coverage/config discovery follows it, while explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config) and outputs still resolve from the invocation directory")
 	cmd.Flags().BoolVar(&testShortFlag, "test-short", false, "pass -short to internal go test invocation (faster, less accurate coverage)")
 
 	return cmd
