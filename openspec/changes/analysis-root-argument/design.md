@@ -123,11 +123,12 @@ Alternatives rejected:
   model keeps the *rule* ("config lives at the analyzed project's root")
   unchanged; only which tree that is moves. The issue text admits both
   readings; this design resolves it as above because it is the only
-  coherent per-project semantic and matches the review use case, and the
-  resolution is flagged in plain words under Open Questions for
-  maintainer confirmation during spec review. If the maintainer intended
-  the other reading, only `loadQualityConfig`'s search dir and the
-  `LoadFromDir` argument change; the flag plumbing is unaffected.
+  coherent per-project semantic and matches the review use case. The
+  resolution was confirmed and recorded during the spec review (decision
+  `c0c67dd4-4064-417a-ae4d-7861c9915d71` in the human-decision record);
+  if the other reading were ever wanted, only `loadQualityConfig`'s
+  search dir and the `LoadFromDir` argument change; the flag plumbing is
+  unaffected.
 - *A positional argument*: rejected — the three commands take package
   patterns as positionals; a flag is unambiguous, matches
   `--baseline-root` naming precedent, and lets the agent and review
@@ -246,16 +247,19 @@ Excluded, with rationale:
 
 `diff.GitDiffer` gains a `Dir string` field (empty = process working
 directory, preserving the injected-`Differ` seam and its existing
-tests); `runCrap` constructs `&diff.GitDiffer{Dir: p.moduleDir}`.
-Without this, a root-directed run would diff the *invocation* tree and
-compare its paths against score paths relativized against the *analysis*
-root — silently wrong gate results. Side effect (accepted): when the
-flag is omitted but the invocation runs from a module subdirectory, git
-now runs at the module root, aligning diff paths with `Score.File`'s
-module-root relativization — a latent inconsistency this change closes;
-`--gate-on-change` from the module root (today's overwhelmingly common
-case, and the only case CI exercises) is unchanged. The delta spec
-grounds this behavior in AR-FR-002's "Gate-on-change diff runs inside
+tests); `runCrap` constructs `&diff.GitDiffer{Dir: p.moduleDir}` **only
+when `--analysis-root` was explicitly set** — the differ's `Dir` stays
+empty (process working directory) when the flag is omitted, keeping
+every flag-omitted run byte-identical to today. Without the redirect, a
+root-directed run would diff the *invocation* tree and compare its paths
+against score paths relativized against the *analysis* root — silently
+wrong gate results. Deliberate scope boundary: this change does not
+touch flag-omitted gate behavior. A run invoked from a module
+subdirectory today diffs only that subtree (a pre-existing quirk);
+preserving it keeps flag-omitted runs byte-identical, and aligning
+subdir diff paths with `Score.File`'s module-root relativization is a
+separate follow-up, not a rider on this change. The delta spec grounds
+the flag-set behavior in AR-FR-002's "Gate-on-change diff runs inside
 the root" scenario. A root that is not a git repository fails the gate
 with an actionable error naming the root (AR-FR-002) — `GitDiffer`
 propagates the git failure rather than treating it as an empty diff.
@@ -331,11 +335,13 @@ are scaffold assets; the review-command consumption
   caller already has the dir in scope; no wrapper compatibility shims
   are kept (deliberately — a cwd-defaulting overload would preserve the
   footgun).
-- **`--gate-on-change` subdir behavior change** (D6): a user gating from
-  a module subdirectory previously diffed against that subdir's
-  tree-relative paths; they now get module-root-relative paths matching
-  the score join. Accepted as a bug-fix alignment; the module-root
-  invocation is unchanged.
+- **`--gate-on-change` scope** (D6): the differ's `Dir` is redirected
+  only when `--analysis-root` is explicitly set; flag-omitted runs keep
+  today's behavior byte-for-byte, including the pre-existing
+  subdirectory diff quirk. The iteration-4-flagged neighborhood risk
+  (changing flag-omitted gate behavior) was eliminated by this scoping
+  rather than documented; the subdir alignment is a follow-up, out of
+  scope here.
 - **Agent source-build preference** (D7): reviewing a Gaze PR now builds
   Gaze from the head tree; if the head does not compile, the agent falls
   back to PATH per its existing resolution ladder. Accepted — it matches
@@ -344,19 +350,27 @@ are scaffold assets; the review-command consumption
   `analyze`/`docscan` too. The internals are shared, so the follow-up is
   small; the boundary is documented in the reference docs rather than
   silently missing.
+- **Sibling report-language-dispatch requirement** (D5/AR-FR-006): that
+  merged-but-unarchived change's "External module-dir resolution"
+  requirement ("MUST resolve its analysis root to the working
+  directory") has no flag awareness. This change scopes AR-FR-006 to the
+  flag-set case only, so the two requirements do not overlap; verified
+  that a MODIFIED delta here would make archive refuse ("target spec
+  does not exist" — the sibling has not synced to `openspec/specs/`
+  yet). Follow-up needed when the sibling syncs: narrow its requirement
+  text with the flag-aware clause.
 - **No protocol/schema risk**: no serialization surface is touched; the
   external contract is the pre-existing `root_path`.
 
 ## Open Questions
 
-- **Config-root reading** (D1) — flagged in plain words for maintainer
-  confirmation during spec review: issue #378's "while config and output
-  stay where they are today" admits a second reading — config resolved
-  from the invocation directory. This design resolves it as "config
-  follows the analysis root" (the per-project semantic; see D1 for the
-  full rationale and the blast radius of the alternative). The delta
-  spec's AR-FR-004 requirement ("Discovered config and baseline follow
-  the root") encodes the chosen resolution.
+None. The config-root reading (D1) was resolved during the spec review
+and recorded in the human-decision record (decision
+`c0c67dd4-4064-417a-ae4d-7861c9915d71`): discovered config follows the
+analysis root — the per-project semantic; see D1 for the full rationale
+and the blast radius of the alternative. The delta spec's AR-FR-004
+requirement ("Discovered config and baseline follow the root") encodes
+the chosen resolution.
 
 ## Constitution Alignment
 
