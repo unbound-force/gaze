@@ -1438,7 +1438,7 @@ func TestResolveBaselineAndCompare_NoBaseline(t *testing.T) {
 	dir := t.TempDir() // no .gaze/baseline.json here
 	var stderr bytes.Buffer
 
-	cr, err := resolveBaselineAndCompare("", "", dir, &stderr, rpt)
+	cr, err := resolveBaselineAndCompare("", "", dir, dir, &stderr, rpt)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1467,7 +1467,7 @@ func TestResolveBaselineAndCompare_BaselinePresent(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	cr, baselineErr := resolveBaselineAndCompare("", "", dir, &stderr, rpt)
+	cr, baselineErr := resolveBaselineAndCompare("", "", dir, dir, &stderr, rpt)
 	if baselineErr != nil {
 		t.Fatalf("unexpected error: %v", baselineErr)
 	}
@@ -1486,12 +1486,75 @@ func TestResolveBaselineAndCompare_LoadError(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	cr, err := resolveBaselineAndCompare(corruptPath, "", dir, &stderr, rpt)
+	cr, err := resolveBaselineAndCompare(corruptPath, "", dir, dir, &stderr, rpt)
 	if err == nil {
 		t.Fatal("expected error for corrupt baseline")
 	}
 	if cr != nil {
 		t.Errorf("expected nil ComparisonResult on error, got %+v", cr)
+	}
+}
+
+// TestResolveBaselineAndCompare_InvocationConfigDirSplit pins the
+// configDir/moduleDir split (openspec
+// analysis-root-config-from-invocation-dir, design D4, AR-FR-004):
+// with distinct module and config directories, the baseline.file key
+// and the comparison settings (epsilon) are read from configDir while
+// historical absolute paths in the loaded baseline reconcile against
+// moduleDir. The reconciliation is the sharp discriminator: the
+// baseline's paths are absolute under moduleDir, so reconciling
+// against configDir would reject them as escaping the base
+// (BaselinePathError) — the call's success itself proves the module
+// anchor held. The epsilon discriminates the settings anchor: the
+// current CRAP exceeds the baseline by 1.0, unchanged only under
+// configDir's epsilon 2.0 (the module dir carries no .gaze.yaml, so
+// its default 0.5 would classify the same delta a regression).
+func TestResolveBaselineAndCompare_InvocationConfigDirSplit(t *testing.T) {
+	moduleDir := t.TempDir()
+	configDir := t.TempDir()
+
+	// Historical baseline: paths absolute under the module dir.
+	baseline := stubReport()
+	baseline.Scores[0].File = filepath.Join(moduleDir, "foo.go")
+	writeBaselineFile(t, filepath.Join(configDir, "hist-baseline.json"), baseline)
+
+	// Invocation-side config: baseline.file plus a comparison epsilon
+	// that could never come from the module dir's (absent) .gaze.yaml.
+	if err := os.WriteFile(filepath.Join(configDir, ".gaze.yaml"),
+		[]byte("baseline:\n  file: hist-baseline.json\n  epsilon: 2.0\n"), 0o600); err != nil {
+		t.Fatalf("writing config .gaze.yaml: %v", err)
+	}
+
+	// Current report: same function, module-relative, CRAP +1.0.
+	current := stubReport()
+	current.Scores[0].CRAP = 6.5
+
+	var stderr bytes.Buffer
+	cr, err := resolveBaselineAndCompare("", "", moduleDir, configDir, &stderr, current)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cr == nil {
+		t.Fatal("expected non-nil ComparisonResult: baseline.file must resolve against configDir")
+	}
+	if cr.Summary.Epsilon != 2.0 {
+		t.Errorf("Epsilon = %v, want 2.0 (comparison settings must come from configDir's .gaze.yaml)", cr.Summary.Epsilon)
+	}
+	if cr.Summary.Unchanged != 1 || cr.Summary.Regressions != 0 {
+		t.Errorf("Unchanged = %d, Regressions = %d; want 1, 0 (CRAP delta 1.0 within configDir's epsilon 2.0)",
+			cr.Summary.Unchanged, cr.Summary.Regressions)
+	}
+	if len(cr.Deltas) != 1 {
+		t.Fatalf("len(Deltas) = %d, want 1", len(cr.Deltas))
+	}
+	if cr.Deltas[0].Status != crap.StatusUnchanged {
+		t.Errorf("delta status = %q, want %q", cr.Deltas[0].Status, crap.StatusUnchanged)
+	}
+	if !cr.Summary.Passed {
+		t.Error("Summary.Passed = false, want true")
+	}
+	if !strings.Contains(stderr.String(), "normalized 1 absolute path") {
+		t.Errorf("expected absolute-path normalization notice on stderr, got: %q", stderr.String())
 	}
 }
 

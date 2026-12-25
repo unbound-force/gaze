@@ -16,7 +16,7 @@ import (
 // synthetic success results. Individual steps can be overridden after.
 func fakeSteps() pipelineStepFuncs {
 	return pipelineStepFuncs{
-		crapStep: func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+		crapStep: func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 			return &crapStepResult{
 				JSON:           json.RawMessage(`{"crap":"ok"}`),
 				CRAPload:       intPtr(5),
@@ -24,13 +24,13 @@ func fakeSteps() pipelineStepFuncs {
 				TotalFunctions: 20,
 			}, nil
 		},
-		qualityStep: func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+		qualityStep: func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 			return &qualityStepResult{
 				JSON:                json.RawMessage(`{"quality":"ok"}`),
 				AvgContractCoverage: intPtr(85),
 			}, nil
 		},
-		classifyStep: func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*classifyStepResult, error) {
+		classifyStep: func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*classifyStepResult, error) {
 			return &classifyStepResult{
 				JSON:        json.RawMessage(`{"classify":"ok"}`),
 				Contractual: 10,
@@ -38,7 +38,7 @@ func fakeSteps() pipelineStepFuncs {
 				Incidental:  1,
 			}, nil
 		},
-		docscanStep: func(_ context.Context, _ string, _ io.Writer) (json.RawMessage, error) {
+		docscanStep: func(_ context.Context, _ string, _ string, _ io.Writer) (json.RawMessage, error) {
 			return json.RawMessage(`{"documents":[],"api_coverage":null}`), nil
 		},
 	}
@@ -48,7 +48,7 @@ func TestRunProductionPipeline_AllStepsSucceed(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestRunProductionPipeline_AllStepsSucceed(t *testing.T) {
 func TestRunProductionPipeline_CRAPStepSSADegradation(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return &crapStepResult{
 			JSON:                json.RawMessage(`{"crap":"ok"}`),
 			CRAPload:            intPtr(5),
@@ -127,7 +127,7 @@ func TestRunProductionPipeline_CRAPStepSSADegradation(t *testing.T) {
 		}, nil
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestRunProductionPipeline_CRAPStepSSADegradation(t *testing.T) {
 func TestRunProductionPipeline_AllDegradedBothSteps(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return &crapStepResult{
 			JSON:                json.RawMessage(`{"crap":"ok"}`),
 			CRAPload:            intPtr(5),
@@ -181,7 +181,7 @@ func TestRunProductionPipeline_AllDegradedBothSteps(t *testing.T) {
 			SSAAllDegraded:      true,
 		}, nil
 	}
-	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+	steps.qualityStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 		return &qualityStepResult{
 			JSON:                json.RawMessage(`{"quality":"ok"}`),
 			AvgContractCoverage: intPtr(85),
@@ -192,7 +192,7 @@ func TestRunProductionPipeline_AllDegradedBothSteps(t *testing.T) {
 		}, nil
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -237,7 +237,7 @@ func TestRunProductionPipeline_AllDegradedBothSteps(t *testing.T) {
 func TestRunProductionPipeline_AllDegradedCRAPPriority(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return &crapStepResult{
 			JSON:                json.RawMessage(`{"crap":"ok"}`),
 			CRAPload:            intPtr(5),
@@ -247,7 +247,7 @@ func TestRunProductionPipeline_AllDegradedCRAPPriority(t *testing.T) {
 			SSAAllDegraded:      false, // partial: the prebuild saw a healthy package
 		}, nil
 	}
-	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+	steps.qualityStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 		return &qualityStepResult{
 			JSON:                json.RawMessage(`{"quality":"ok"}`),
 			AvgContractCoverage: intPtr(85),
@@ -257,7 +257,7 @@ func TestRunProductionPipeline_AllDegradedCRAPPriority(t *testing.T) {
 		}, nil
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestRunProductionPipeline_AllDegradedCRAPPriority(t *testing.T) {
 func TestRunProductionPipeline_AllDegradedQualityOnly(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+	steps.qualityStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 		return &qualityStepResult{
 			JSON:                json.RawMessage(`{"quality":"ok"}`),
 			AvgContractCoverage: intPtr(85),
@@ -288,7 +288,7 @@ func TestRunProductionPipeline_AllDegradedQualityOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSections: %v", err)
 	}
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, sections.Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, sections.Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -312,10 +312,10 @@ func TestRunProductionPipeline_AllDegradedQualityOnly(t *testing.T) {
 func TestRunProductionPipeline_AllDegradedCRAPStepFailed(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return nil, fmt.Errorf("crap analysis failed")
 	}
-	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+	steps.qualityStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 		return &qualityStepResult{
 			JSON:                json.RawMessage(`{"quality":"ok"}`),
 			AvgContractCoverage: intPtr(85),
@@ -326,7 +326,7 @@ func TestRunProductionPipeline_AllDegradedCRAPStepFailed(t *testing.T) {
 		}, nil
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
 	}
@@ -341,11 +341,11 @@ func TestRunProductionPipeline_AllDegradedCRAPStepFailed(t *testing.T) {
 func TestRunProductionPipeline_CRAPStepFails(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return nil, fmt.Errorf("crap analysis failed")
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
 	}
@@ -373,11 +373,11 @@ func TestRunProductionPipeline_CRAPStepFails(t *testing.T) {
 func TestRunProductionPipeline_QualityStepFails(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+	steps.qualityStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 		return nil, fmt.Errorf("quality analysis failed")
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
 	}
@@ -396,11 +396,11 @@ func TestRunProductionPipeline_QualityStepFails(t *testing.T) {
 func TestRunProductionPipeline_ClassifyStepFails(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.classifyStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*classifyStepResult, error) {
+	steps.classifyStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*classifyStepResult, error) {
 		return nil, fmt.Errorf("classify failed")
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
 	}
@@ -422,11 +422,11 @@ func TestRunProductionPipeline_ClassifyStepFails(t *testing.T) {
 func TestRunProductionPipeline_DocscanStepFails(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.docscanStep = func(_ context.Context, _ string, _ io.Writer) (json.RawMessage, error) {
+	steps.docscanStep = func(_ context.Context, _ string, _ string, _ io.Writer) (json.RawMessage, error) {
 		return nil, fmt.Errorf("docscan failed")
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
 	}
@@ -448,14 +448,14 @@ func TestRunProductionPipeline_DocscanStepFails(t *testing.T) {
 func TestRunProductionPipeline_MultipleStepsFail(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return nil, fmt.Errorf("crap failed")
 	}
-	steps.qualityStep = func(_ []string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
+	steps.qualityStep = func(_ []string, _ string, _ string, _ io.Writer, _ ...qualityPipelineDeps) (*qualityStepResult, error) {
 		return nil, fmt.Errorf("quality failed")
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failures, got: %v", err)
 	}
@@ -483,12 +483,12 @@ func TestRunProductionPipeline_EmptyPatterns(t *testing.T) {
 
 	// Track whether any step was called.
 	called := false
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		called = true
 		return nil, nil
 	}
 
-	_, err := runProductionPipeline(context.Background(), []string{}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	_, err := runProductionPipeline(context.Background(), []string{}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err == nil {
 		t.Fatal("expected error for empty patterns")
 	}
@@ -507,7 +507,7 @@ func TestRunProductionPipeline_GazeCRAPloadFlowsThroughPipeline(t *testing.T) {
 	steps := fakeSteps()
 
 	// Override crapStep to return a known GazeCRAPload value.
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return &crapStepResult{
 			JSON:           json.RawMessage(`{"crap":"ok"}`),
 			CRAPload:       intPtr(2),
@@ -516,7 +516,7 @@ func TestRunProductionPipeline_GazeCRAPloadFlowsThroughPipeline(t *testing.T) {
 		}, nil
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -530,7 +530,7 @@ func TestRunProductionPipeline_SummaryFields(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -554,11 +554,11 @@ func TestRunProductionPipeline_SummaryFields(t *testing.T) {
 func TestRunProductionPipeline_CRAPStepFails_CRAPloadIsNil(t *testing.T) {
 	var stderr bytes.Buffer
 	steps := fakeSteps()
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, _ bool) (*crapStepResult, error) {
 		return nil, fmt.Errorf("crap analysis failed")
 	}
 
-	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("pipeline should not return error on step failure, got: %v", err)
 	}
@@ -587,7 +587,7 @@ func TestRunProductionPipeline_TestShortThreadsToStep(t *testing.T) {
 
 	// Capture the short parameter passed to crapStep.
 	var capturedShort bool
-	steps.crapStep = func(_ []string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, short bool) (*crapStepResult, error) {
+	steps.crapStep = func(_ []string, _ string, _ string, _ string, _ io.Writer, _ crap.ContractCoverageProvider, short bool) (*crapStepResult, error) {
 		capturedShort = short
 		return &crapStepResult{
 			JSON:           json.RawMessage(`{"crap":"ok"}`),
@@ -598,7 +598,7 @@ func TestRunProductionPipeline_TestShortThreadsToStep(t *testing.T) {
 	}
 
 	// Pass testShort=true and verify it reaches the step.
-	_, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", true, &stderr, steps, AllSections().Steps())
+	_, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", true, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -608,7 +608,7 @@ func TestRunProductionPipeline_TestShortThreadsToStep(t *testing.T) {
 
 	// Pass testShort=false and verify it reaches the step.
 	capturedShort = true // reset to non-default
-	_, err = runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps())
+	_, err = runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps())
 	if err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
 	}
@@ -650,13 +650,13 @@ func TestRunProductionPipeline_ContextForwardedToDocscanStep(t *testing.T) {
 	steps := fakeSteps()
 
 	var captured context.Context
-	steps.docscanStep = func(ctx context.Context, _ string, _ io.Writer) (json.RawMessage, error) {
+	steps.docscanStep = func(ctx context.Context, _ string, _ string, _ io.Writer) (json.RawMessage, error) {
 		captured = ctx
 		return json.RawMessage(`{"documents":[],"api_coverage":null}`), nil
 	}
 
 	ctx := context.WithValue(context.Background(), ctxKey{}, "value")
-	if _, err := runProductionPipeline(ctx, []string{"./..."}, "/tmp", "", false, &stderr, steps, AllSections().Steps()); err != nil {
+	if _, err := runProductionPipeline(ctx, []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, AllSections().Steps()); err != nil {
 		t.Fatalf("runProductionPipeline: %v", err)
 	}
 
@@ -702,25 +702,25 @@ func TestRunProductionPipeline_SectionSelection(t *testing.T) {
 			classifyStep := steps.classifyStep
 			docscanStep := steps.docscanStep
 
-			steps.crapStep = func(p []string, m, c string, w io.Writer, cc crap.ContractCoverageProvider, s bool) (*crapStepResult, error) {
+			steps.crapStep = func(p []string, m, cfg, c string, w io.Writer, cc crap.ContractCoverageProvider, s bool) (*crapStepResult, error) {
 				calls["crap"]++
-				return crapStep(p, m, c, w, cc, s)
+				return crapStep(p, m, cfg, c, w, cc, s)
 			}
-			steps.qualityStep = func(p []string, m string, w io.Writer, d ...qualityPipelineDeps) (*qualityStepResult, error) {
+			steps.qualityStep = func(p []string, m, cfg string, w io.Writer, d ...qualityPipelineDeps) (*qualityStepResult, error) {
 				calls["quality"]++
-				return qualityStep(p, m, w, d...)
+				return qualityStep(p, m, cfg, w, d...)
 			}
-			steps.classifyStep = func(p []string, m string, w io.Writer, d ...qualityPipelineDeps) (*classifyStepResult, error) {
+			steps.classifyStep = func(p []string, m, cfg string, w io.Writer, d ...qualityPipelineDeps) (*classifyStepResult, error) {
 				calls["classification"]++
-				return classifyStep(p, m, w, d...)
+				return classifyStep(p, m, cfg, w, d...)
 			}
-			steps.docscanStep = func(ctx context.Context, m string, w io.Writer) (json.RawMessage, error) {
+			steps.docscanStep = func(ctx context.Context, m, cfg string, w io.Writer) (json.RawMessage, error) {
 				calls["docscan"]++
-				return docscanStep(ctx, m, w)
+				return docscanStep(ctx, m, cfg, w)
 			}
 
 			var stderr bytes.Buffer
-			payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "", false, &stderr, steps, sectionSteps(sections))
+			payload, err := runProductionPipeline(context.Background(), []string{"./..."}, "/tmp", "/tmp", "", false, &stderr, steps, sectionSteps(sections))
 			if err != nil {
 				t.Fatalf("runProductionPipeline: %v", err)
 			}

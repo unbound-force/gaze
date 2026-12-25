@@ -205,7 +205,7 @@ func TestBuildContractCoverageFuncImpl_PerPackageCauseCollection(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	ccFunc, degradedPkgs, degradedDetails, allDegraded := buildContractCoverageFuncImpl([]string{"./..."}, ".", &stderr, deps)
+	ccFunc, degradedPkgs, degradedDetails, allDegraded := buildContractCoverageFuncImpl([]string{"./..."}, ".", "", &stderr, deps)
 
 	// Spec 041 T025: two of three attempted packages degraded — the
 	// healthy package keeps the flag false.
@@ -333,7 +333,7 @@ func TestBuildContractCoverageFuncImpl_AllDegradedDerivation(t *testing.T) {
 			}
 			var stderr bytes.Buffer
 			_, _, _, gotAll := buildContractCoverageFuncImpl(
-				[]string{"./..."}, ".", &stderr, deps,
+				[]string{"./..."}, ".", "", &stderr, deps,
 			)
 			if gotAll != tt.wantAll {
 				t.Errorf("allDegraded = %t, want %t (attempted=%d degraded=%d)",

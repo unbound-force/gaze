@@ -56,9 +56,12 @@ worktree holding a PR head).
 2. **Validate**: the path must be an existing directory. If it is
    not, report the error and stop. Do not fabricate a report.
 3. **Detect**: Analyzer & Language Detection reads `.gaze.yaml` and
-   language markers from the root when set (the working directory
-   when absent); it must not read the reviewer's checkout config
-   while analyzing the head tree.
+   language markers from the working directory — never from the
+   root. The head tree is untrusted review input: its config could
+   steer analysis (a poison analyzer command, excludes that hide
+   findings), and the `gaze` binary you drive reads `.gaze.yaml`
+   from the invocation directory too, so detection must match the
+   binary's own lookup.
 4. **Forward**: when a root is set, append `--analysis-root <path>`
    to every `gaze` invocation you drive (report in all modes, plus
    the quality JSON pass) as a discrete exec argument, never
