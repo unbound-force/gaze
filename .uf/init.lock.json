@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "uf_version": "dev",
+  "speckit_version": "1.5.1",
+  "openspec_version": "1.14.1",
+  "instructions_sha256": "9e74a766704594fcccb044951568b8976498ac976f946ec6dd5459b3f420b2ca",
+  "files": {
+    ".opencode/commands/opsx-apply.md": {
+      "sha256": "6cde85edbaf8fdea0fbbc4430b907b3ac3ac2cd989433e76b92cd9aaf5146dc3"
+    },
+    ".opencode/commands/opsx-archive.md": {
+      "sha256": "00f084054875d9c8c47e44981cac6f9898eab083bac052acc79e33dbc0c03bce"
+    },
+    ".opencode/commands/opsx-explore.md": {
+      "sha256": "321a868ec5ea2a95e6e2e4bd05471b54a93f12ea2c695d3c4493fdf47162cb48"
+    },
+    ".opencode/commands/opsx-propose.md": {
+      "sha256": "c92c868835e15abcd0abeebe81a8221ae66b677f4edf0c76070cb31dc904ed01"
+    },
+    ".opencode/commands/opsx-sync.md": {
+      "sha256": "a6b4f638626f3ef1b52ce493ebce80a91b162f9e5d517a5dc2ac658c208e140c"
+    },
+    ".opencode/commands/opsx-update.md": {
+      "sha256": "ab2fedf26c38659888339709d1b9514c7f8b06409afd40718a9fc3ff3f630fd4"
+    },
+    ".opencode/commands/speckit.analyze.md": {
+      "sha256": "0cde64fb2f34de548fd2a51247e3fc21ddbd51570080402d64c57531a14f50fd"
+    },
+    ".opencode/commands/speckit.checklist.md": {
+      "sha256": "4fc38150acc5a6dfb30513ada6fa8e16cc2416bfae5d362064d20333d0d0f244"
+    },
+    ".opencode/commands/speckit.clarify.md": {
+      "sha256": "0ed6243066c3d1f64916130a1d3d4d681c9591ec29586ffe26c1509d596d2c7a"
+    },
+    ".opencode/commands/speckit.constitution.md": {
+      "sha256": "750f2205953aa5ef5c4c06a09aec5956ca9d7587b39e904eab5d1113625c9527"
+    },
+    ".opencode/commands/speckit.converge.md": {
+      "sha256": "3cb55244c9dc5b9bf52ee3127ba177c52cabd5e5e5197e1312497b3eaeb8b9a4"
+    },
+    ".opencode/commands/speckit.implement.md": {
+      "sha256": "ede4af28e9576396fadd2d5865c12ba63a0910ffb338f08adc4ba5b99f26b0c6"
+    },
+    ".opencode/commands/speckit.plan.md": {
+      "sha256": "babd81235058f2a37df4d6c95492a81adc992055f8bf02c0132d46dbece2616a"
+    },
+    ".opencode/commands/speckit.specify.md": {
+      "sha256": "813b240db39d543ac16f341871039813ec3f3e48d4df0aeb0712e5fd5d005be0"
+    },
+    ".opencode/commands/speckit.tasks.md": {
+      "sha256": "78f5679a89f981c7c183f6079e65e5169e3c5a1dc4d9d0da0f289aee90cd3fb4"
+    },
+    ".opencode/commands/speckit.taskstoissues.md": {
+      "sha256": "e1c595a835a6fe0c28136d6bf2b40375efe3b1859f8c669a2ffe7d10ac419359"
+    },
+    ".opencode/skills/openspec-apply-change/SKILL.md": {
+      "sha256": "5410560fbd631b0bdf4920806d7fca9642605a0f5eaffb3b86cfea5ab746c039"
+    },
+    ".opencode/skills/openspec-archive-change/SKILL.md": {
+      "sha256": "5f0547830645ed62a4c21879b9cc2acc16c53ec9fb380aa8e405a937ec99f536"
+    },
+    ".opencode/skills/openspec-explore/SKILL.md": {
+      "sha256": "4c4fe0d02502b8b63ed4bc0d9cbbef3cd0bfe2d48abf561e027dc4434cd98a06"
+    },
+    ".opencode/skills/openspec-propose/SKILL.md": {
+      "sha256": "e6bb623ae001a994a17994ce061bffc7d1cbd0e3501e209f17327f30d09742b8"
+    },
+    ".opencode/skills/openspec-sync-specs/SKILL.md": {
+      "sha256": "3b3cfd2a4a4953ab09331c27033a38de20ff0f80b1d5fa0671b89488977d5609"
+    },
+    ".opencode/skills/openspec-update-change/SKILL.md": {
+      "sha256": "9dc07661d5e13660b903866b3c804f783dd22f54475a486aec71a99998246724"
+    },
+    ".specify/scripts/bash/check-prerequisites.sh": {
+      "sha256": "ac3d9bfd836c4e873bfb8fb5d898ba4c1d2f80d3488c2298148408a3830ac8d1"
+    },
+    ".specify/scripts/bash/common.sh": {
+      "sha256": "a05d140bacabcf7a4bceb438a9f551787150d410a8804ca3b58e0d3b7c59d4b7"
+    },
+    ".specify/scripts/bash/create-new-feature.sh": {
+      "sha256": "1a06ff6b3124a2b3ecbd15230d830b11802fe0192413fc267d6751c92456a39d"
+    },
+    ".specify/scripts/bash/markdown_sections.py": {
+      "sha256": "b41b20010768e571ac007ecf6674be1df03f859a01e115ef8860dcf6932a4703"
+    },
+    ".specify/scripts/bash/resolve-template.sh": {
+      "sha256": "829e227096abc8bf0889889ec9f792f503ca5d395b7836a8a7eb739ee75214e7"
+    },
+    ".specify/scripts/bash/setup-plan.sh": {
+      "sha256": "e70b9a9d61657adcef5a531d0909921079c581236b3e7f2b4b63d44b62d8b4ce"
+    },
+    ".specify/scripts/bash/setup-tasks.sh": {
+      "sha256": "cf6e99575a24b64ac01ffa3a50a40971ba95e3c1ec269b9a6dc3e35bbbb09191"
+    }
+  }
+}
