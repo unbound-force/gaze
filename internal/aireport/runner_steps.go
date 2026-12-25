@@ -120,9 +120,13 @@ type crapStepResult struct {
 // derivation lands on opts.SSAAllDegraded before crap.Analyze reads them
 // (spec 041, R4 Options path; T025); Analyze then consumes the replay
 // provider instead of re-running the quality pipeline.
+//
+// configDir anchors the exclude-list load (the .gaze.yaml read) while the
+// exclude-relativization base inside crap.Analyze stays moduleDir (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
 func buildCRAPStepOptions(
 	patterns []string,
-	moduleDir string,
+	moduleDir, configDir string,
 	coverProfile string,
 	stderr io.Writer,
 	ccProvider crap.ContractCoverageProvider,
@@ -131,7 +135,11 @@ func buildCRAPStepOptions(
 	opts := crap.DefaultOptions()
 	opts.CoverProfile = coverProfile
 	opts.Stderr = stderr
-	opts.Exclude = config.LoadFromDir(moduleDir, stderr).Exclude
+	// The exclude patterns come from the config dir (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004)
+	// while their relativization base stays moduleDir — the analysis
+	// root — inside crap.Analyze's excludeScores.
+	opts.Exclude = config.LoadFromDir(configDir, stderr).Exclude
 	opts.ComplexityProvider = goprovider.NewComplexityProvider()
 	opts.LineCoverageProvider = &goprovider.GoLineCoverageProvider{Stderr: stderr, Short: short}
 	if ccProvider != nil {
@@ -156,8 +164,12 @@ func buildCRAPStepOptions(
 // replay provider enables GazeCRAP scores, quadrant classification, and
 // GazeCRAPload computation. When nil, only line-coverage-based CRAP scores
 // are produced (spec 022).
-func runCRAPStep(patterns []string, moduleDir string, coverProfile string, stderr io.Writer, ccProvider crap.ContractCoverageProvider, short bool) (*crapStepResult, error) {
-	opts := buildCRAPStepOptions(patterns, moduleDir, coverProfile, stderr, ccProvider, short)
+//
+// configDir anchors the exclude-list load; the analysis stays moduleDir
+// (openspec analysis-root-config-from-invocation-dir, design D3,
+// AR-FR-004).
+func runCRAPStep(patterns []string, moduleDir, configDir, coverProfile string, stderr io.Writer, ccProvider crap.ContractCoverageProvider, short bool) (*crapStepResult, error) {
+	opts := buildCRAPStepOptions(patterns, moduleDir, configDir, coverProfile, stderr, ccProvider, short)
 
 	rpt, err := crap.Analyze(patterns, moduleDir, opts)
 	if err != nil {
@@ -215,7 +227,12 @@ type qualityStepResult struct {
 // runQualityStep runs the quality pipeline across all matched packages and
 // returns the aggregated JSON output alongside the typed AvgContractCoverage
 // value for threshold evaluation.
-func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps ...qualityPipelineDeps) (*qualityStepResult, error) {
+//
+// configDir anchors the .gaze.yaml load (classification thresholds, exclude
+// list) while the exclude-relativization base and quality.Options.ModuleDir
+// stay moduleDir (openspec analysis-root-config-from-invocation-dir, design
+// D3, AR-FR-004).
+func runQualityStep(patterns []string, moduleDir, configDir string, stderr io.Writer, deps ...qualityPipelineDeps) (*qualityStepResult, error) {
 	d := resolveQualityDeps(deps)
 
 	pkgPaths, err := d.resolvePackagePaths(patterns, moduleDir)
@@ -226,7 +243,7 @@ func runQualityStep(patterns []string, moduleDir string, stderr io.Writer, deps 
 		return nil, fmt.Errorf("no packages matched patterns %v", patterns)
 	}
 
-	gazeConfig := d.loadConfig(moduleDir, stderr)
+	gazeConfig := d.loadConfig(configDir, stderr)
 
 	pkgPaths, err = loader.ExcludePackages(pkgPaths, moduleDir, gazeConfig.Exclude)
 	if err != nil {
@@ -397,7 +414,11 @@ type classifyStepResult struct {
 
 // runClassifyStep runs classification on all matched packages and returns the JSON output
 // alongside typed classification label counts.
-func runClassifyStep(patterns []string, moduleDir string, stderr io.Writer, deps ...qualityPipelineDeps) (*classifyStepResult, error) {
+//
+// configDir anchors the .gaze.yaml load (classification thresholds) while
+// every package load stays moduleDir (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
+func runClassifyStep(patterns []string, moduleDir, configDir string, stderr io.Writer, deps ...qualityPipelineDeps) (*classifyStepResult, error) {
 	d := resolveQualityDeps(deps)
 
 	// Use the first resolved package path for analysis + classify.
@@ -412,7 +433,7 @@ func runClassifyStep(patterns []string, moduleDir string, stderr io.Writer, deps
 	// Hoist LoadModule out of the per-package loop — O(1) instead of O(n).
 	modPkgs := d.resolveModulePkgs(moduleDir)
 
-	gazeConfig := d.loadConfig(moduleDir, stderr)
+	gazeConfig := d.loadConfig(configDir, stderr)
 	var allResults []taxonomy.AnalysisResult
 
 	for _, pkgPath := range pkgPaths {
@@ -449,8 +470,12 @@ func runClassifyStep(patterns []string, moduleDir string, stderr io.Writer, deps
 // language-aware documentation coverage analysis. When sess is nil, only
 // the document scan is performed (no API coverage). ctx enables cancellation
 // and timeout control for the analyzer invocation.
-func RunDocscanStep(ctx context.Context, moduleDir string, sess *adapter.Session, stderr io.Writer) (json.RawMessage, error) {
-	cfg := config.LoadFromDir(moduleDir, stderr)
+//
+// configDir anchors the .gaze.yaml load (docscan settings) while the scan
+// tree stays moduleDir (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
+func RunDocscanStep(ctx context.Context, moduleDir, configDir string, sess *adapter.Session, stderr io.Writer) (json.RawMessage, error) {
+	cfg := config.LoadFromDir(configDir, stderr)
 	scanOpts := docscan.ScanOptions{Config: cfg}
 
 	docs, err := docscan.Scan(moduleDir, scanOpts)

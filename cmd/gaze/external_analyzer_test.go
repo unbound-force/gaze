@@ -872,7 +872,7 @@ func TestReportWithExternalAnalyzer_DocscanPopulated(t *testing.T) {
 
 	var stderr bytes.Buffer
 	analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
-		context.Background(), fakeBinaryPath, "python", moduleDir, []string{"./..."}, &stderr,
+		context.Background(), fakeBinaryPath, "python", moduleDir, moduleDir, []string{"./..."}, &stderr,
 		aireport.AllSections().Steps())
 	if err != nil {
 		t.Fatalf("buildExternalReportAnalyzeFunc: %v", err)
@@ -921,7 +921,7 @@ func TestReportWithExternalAnalyzer_QualityPopulated(t *testing.T) {
 
 	var stderr bytes.Buffer
 	analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
-		context.Background(), fakeBinaryPath, "python", moduleDir, []string{"./..."}, &stderr,
+		context.Background(), fakeBinaryPath, "python", moduleDir, moduleDir, []string{"./..."}, &stderr,
 		aireport.AllSections().Steps())
 	if err != nil {
 		t.Fatalf("buildExternalReportAnalyzeFunc: %v", err)
@@ -1114,7 +1114,7 @@ func TestReportWithExternalAnalyzer_QualitySectionOnly(t *testing.T) {
 
 	var stderr bytes.Buffer
 	analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
-		context.Background(), fakeBinaryPath, "python", moduleDir, []string{"./..."}, &stderr,
+		context.Background(), fakeBinaryPath, "python", moduleDir, moduleDir, []string{"./..."}, &stderr,
 		sections.Steps())
 	if err != nil {
 		t.Fatalf("buildExternalReportAnalyzeFunc: %v", err)
@@ -1157,7 +1157,7 @@ func TestReportWithExternalAnalyzer_ClassificationSectionOnly(t *testing.T) {
 
 	var stderr bytes.Buffer
 	analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
-		context.Background(), fakeBinaryPath, "python", moduleDir, []string{"./..."}, &stderr,
+		context.Background(), fakeBinaryPath, "python", moduleDir, moduleDir, []string{"./..."}, &stderr,
 		sections.Steps())
 	if err != nil {
 		t.Fatalf("buildExternalReportAnalyzeFunc: %v", err)
@@ -1208,7 +1208,7 @@ func TestReportWithExternalAnalyzer_NoSSADiagnostics(t *testing.T) {
 
 	var stderr bytes.Buffer
 	analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
-		context.Background(), fakeBinaryPath, "python", moduleDir, []string{"./..."}, &stderr,
+		context.Background(), fakeBinaryPath, "python", moduleDir, moduleDir, []string{"./..."}, &stderr,
 		aireport.AllSections().Steps())
 	if err != nil {
 		t.Fatalf("buildExternalReportAnalyzeFunc: %v", err)

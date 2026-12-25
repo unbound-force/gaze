@@ -173,10 +173,12 @@ type analyzeParams struct {
 // (loader.FindModuleRoot) and loads `.gaze.yaml` from there, falling
 // back to searchDir itself when no module root is found. searchDir is
 // the directory the analysis runs in, so discovered config follows the
-// analyzed tree rather than the invocation directory (openspec
-// analysis-root-argument, design D4, AR-FR-004); an empty searchDir
-// degrades to the process working directory for callers that have not
-// migrated. An explicit, non-empty path is opened as-is — resolved
+// analyzed tree rather than the invocation directory for these callers
+// (the --analysis-root flag surface anchors its discovered config on
+// the invocation directory instead — openspec
+// analysis-root-config-from-invocation-dir, design D1, AR-FR-004);
+// an empty searchDir degrades to the process working directory for
+// callers that have not migrated. An explicit, non-empty path is opened as-is — resolved
 // against the process working directory, never searchDir — so only
 // discovery moves (AR-FR-005). CLI threshold overrides then apply: a
 // threshold value of -1 means "not set" (use config/default). Any
@@ -553,6 +555,21 @@ type crapParams struct {
 	// resolved and validated by runCrap pre-flight (AR-FR-001, design D2).
 	analysisRootSet bool
 
+	// configDir anchors discovered configuration — the exclude list, the
+	// auto-detected baseline, and the baseline comparison settings — when
+	// --analysis-root redirects the analysis (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
+	// runCrap derives it from the pre-root moduleDir seed — the invocation
+	// working directory — via invocationConfigDir before the resolved root
+	// overwrites the seed; the Go-native path then defaults an empty value
+	// to the narrowed moduleDir right before its consumers. Zero value
+	// therefore means "use moduleDir exactly as today": flag-omitted runs
+	// and directly constructed test params keep pre-flag behavior
+	// byte-for-byte, and tests inject the invocation side through the
+	// moduleDir seed instead of this field (design D1's empty-string
+	// sentinel, the GitDiffer.Dir pattern).
+	configDir string
+
 	// thresholdSet is true when any threshold flag was explicitly
 	// provided on the command line (via cmd.Flags().Changed). Used
 	// by the zero-result gate (#116): when thresholds are set but
@@ -599,15 +616,24 @@ func runCrap(p crapParams) error {
 	// Resolve the analysis root (design D2, AR-FR-001/002): an explicitly
 	// set --analysis-root is validated and canonicalized pre-flight and
 	// replaces the working-directory seed p.moduleDir carries from
-	// newCrapCmd, so the module-root narrowing below, config discovery,
-	// baseline auto-detect, exclude, contract-coverage prebuild, and
-	// crap.Analyze all start from the root — and the external-analyzer
-	// session receives it in place of the working directory. An omitted
-	// flag runs none of this code: the cwd seed flows on byte-identically
-	// to before the flag existed, and moduleDir stays the injection seam
-	// for directly constructed test params.
+	// newCrapCmd, so the module-root narrowing below, contract-coverage
+	// prebuild, and crap.Analyze all start from the root — and the
+	// external-analyzer session receives it in place of the working
+	// directory. Discovered configuration anchors the other way (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004):
+	// the config dir is derived from the pre-root seed — the invocation
+	// directory — before the root overwrites it, so the exclude load,
+	// baseline auto-detect, and the baseline comparison settings are read
+	// from the invocation side and a .gaze.yaml at the root is never
+	// consulted. An omitted flag runs none of this code: the cwd seed
+	// flows on byte-identically to before the flag existed, and moduleDir
+	// stays the injection seam for directly constructed test params.
 	if p.analysisRootSet {
 		root, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
+		if err != nil {
+			return err
+		}
+		p.configDir, err = invocationConfigDir(p.moduleDir, p.analyzerFlag != "" || p.languageFlag != "")
 		if err != nil {
 			return err
 		}
@@ -633,10 +659,21 @@ func runCrap(p crapParams) error {
 		p.moduleDir = moduleDir
 	}
 
+	// Resolve the effective config dir once (design D1's empty-string
+	// sentinel): a flag-set run holds the invocation-side derivation in
+	// p.configDir; an omitted run left it empty and defaults to the
+	// narrowed moduleDir, keeping config discovery byte-identical to
+	// today. Every Go-native config consumer below reads p.configDir;
+	// only where config is read from moves — the exclude patterns still
+	// match analysis-root-relative paths.
+	if p.configDir == "" {
+		p.configDir = p.moduleDir
+	}
+
 	// Apply the analyzer-wide exclude list from .gaze.yaml unless the
 	// caller already set one.
 	if p.opts.Exclude == nil {
-		p.opts.Exclude = config.LoadFromDir(p.moduleDir, p.stderr).Exclude
+		p.opts.Exclude = config.LoadFromDir(p.configDir, p.stderr).Exclude
 	}
 
 	// Wire the quality pipeline to provide contract coverage for
@@ -691,9 +728,12 @@ func runCrap(p crapParams) error {
 
 	// Resolve baseline path and run comparison (D4). baselineRoot
 	// carries the --baseline-root migration affordance for relocated
-	// checkouts (issue #330, design D4).
+	// checkouts (issue #330, design D4). The baseline resolves from the
+	// invocation-side config dir (design D4 of
+	// analysis-root-config-from-invocation-dir) while reconciliation
+	// stays anchored to the analysis moduleDir.
 	comparisonResult, baselineErr := resolveBaselineAndCompare(
-		p.baselinePath, p.baselineRoot, p.moduleDir, p.stderr, rpt)
+		p.baselinePath, p.baselineRoot, p.moduleDir, p.configDir, p.stderr, rpt)
 	if baselineErr != nil {
 		return baselineErr
 	}
@@ -780,9 +820,20 @@ func (p *crapParams) wireContractCoverage() error {
 					return aiErr
 				}
 			}
-			p.opts.ContractCoverageProvider = goprovider.NewContractCoverageProvider(
+			provider := goprovider.NewContractCoverageProvider(
 				p.stderr, aiMapperFn,
 			)
+			// Discovered configuration anchors on the invocation side
+			// (openspec analysis-root-config-from-invocation-dir, design
+			// D3, AR-FR-004): the quality pipeline the provider runs
+			// reads .gaze.yaml from p.configDir — the invocation-derived
+			// config dir when --analysis-root is set, the narrowed
+			// moduleDir otherwise (runCrap's sentinel above) — while
+			// PrebuildContractCoverage below keeps passing p.moduleDir
+			// as the analysis root, so every package load stays
+			// root-anchored.
+			provider.ConfigDir = p.configDir
+			p.opts.ContractCoverageProvider = provider
 		}
 	}
 	if p.analyzeFunc == nil || p.contractProvider != nil {
@@ -807,8 +858,24 @@ func runCrapWithExternalAnalyzer(p crapParams) error {
 		return fmt.Errorf("--gate-on-change is not supported with --analyzer or --language; " +
 			"the change gate requires a git diff of Go source files")
 	}
+	// Resolve the config dir from the empty-string sentinel (design D1
+	// of analysis-root-config-from-invocation-dir): a flag-set run
+	// holds the invocation-side derivation in p.configDir — runCrap
+	// derived it from the pre-root moduleDir seed, the raw invocation
+	// directory (external paths read <invocation dir>/.gaze.yaml
+	// directly, design D2), before overwriting that seed with the
+	// root. An omitted run left it empty and defaults to p.moduleDir —
+	// the un-narrowed working-directory seed, since the external path
+	// never runs the Go module-root narrowing — keeping config
+	// discovery byte-identical to before the flag existed. The session
+	// root stays p.moduleDir, the resolved analysis root, so the
+	// root_path forwarding is untouched (AR-FR-006).
+	configDir := p.configDir
+	if configDir == "" {
+		configDir = p.moduleDir
+	}
 	session, providers, err := initExternalSession(
-		p.analyzerFlag, p.languageFlag, p.moduleDir, p.patterns, p.stderr)
+		p.analyzerFlag, p.languageFlag, p.moduleDir, configDir, p.patterns, p.stderr)
 	if err != nil {
 		return err
 	}
@@ -848,11 +915,21 @@ func finishExternalCrapReport(p crapParams, rpt *crap.Report) error {
 // initExternalSession discovers, spawns, and initializes an external
 // analyzer session. Returns the session (caller must Close) and
 // the constructed providers.
+//
+// The two directory parameters split what a single moduleDir used to
+// anchor (openspec/changes/analysis-root-config-from-invocation-dir,
+// design D3): moduleDir roots the session — it is forwarded as the
+// analyzer's root_path and the test_mapping root argument (AR-FR-006) —
+// while configDir anchors discovered configuration: the .gaze.yaml in
+// configDir supplies the analyzer command (tier-2 discovery) and the
+// exclude list (AR-FR-004). Callers following the invocation directory
+// pass its derivation here; callers outside the --analysis-root flag
+// surface pass the same dir twice, preserving the pre-split behavior.
 func initExternalSession(
-	analyzerFlag, languageFlag, moduleDir string,
+	analyzerFlag, languageFlag, moduleDir, configDir string,
 	patterns []string, stderr io.Writer,
 ) (*adapter.Session, *adapter.Providers, error) {
-	cfg := config.LoadFromDir(moduleDir, stderr)
+	cfg := config.LoadFromDir(configDir, stderr)
 	binary, args, err := adapter.Discover(analyzerFlag, languageFlag, cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("discovering analyzer: %w", err)
@@ -962,21 +1039,28 @@ func writeCrapComparisonReport(w io.Writer, format string, result *crap.Comparis
 
 // resolveBaselinePath determines the baseline file path using the
 // D4 detection order: explicit flag → config file → default path.
-// Returns the path and whether it was explicitly specified (via
-// --baseline flag). Empty path means no baseline available.
-func resolveBaselinePath(flagPath, moduleDir string, stderr io.Writer) (string, bool) {
+// configDir anchors the last two (openspec
+// analysis-root-config-from-invocation-dir, design D4, AR-FR-004): the
+// baseline.file key is looked up in <configDir>/.gaze.yaml and the
+// default candidate is <configDir>/.gaze/baseline.json — the
+// invocation-side config dir when --analysis-root is set, the analysis
+// moduleDir when the flag is omitted (runCrap passes the same value
+// both steps consumed before the config dir existed). Returns the path
+// and whether it was explicitly specified (via --baseline flag). Empty
+// path means no baseline available.
+func resolveBaselinePath(flagPath, configDir string, stderr io.Writer) (string, bool) {
 	if flagPath != "" {
 		return flagPath, true
 	}
 
 	// Config file baseline.file setting (non-default only).
-	cfg := config.LoadFromDir(moduleDir, stderr)
+	cfg := config.LoadFromDir(configDir, stderr)
 	if cfg.Baseline.File != "" && cfg.Baseline.File != ".gaze/baseline.json" {
-		return resolveConfigBaselinePath(cfg.Baseline.File, moduleDir), false
+		return resolveConfigBaselinePath(cfg.Baseline.File, configDir), false
 	}
 
 	// Default .gaze/baseline.json.
-	defaultPath := filepath.Join(moduleDir, ".gaze", "baseline.json")
+	defaultPath := filepath.Join(configDir, ".gaze", "baseline.json")
 	if isNonEmptyFile(defaultPath) {
 		return defaultPath, false
 	}
@@ -984,11 +1068,15 @@ func resolveBaselinePath(flagPath, moduleDir string, stderr io.Writer) (string, 
 }
 
 // resolveConfigBaselinePath resolves a non-default baseline path from
-// .gaze.yaml. Returns empty string if the file doesn't exist or is empty.
-func resolveConfigBaselinePath(cfgFile, moduleDir string) string {
+// .gaze.yaml's baseline.file key against the config dir — the config's
+// home (design D4 of analysis-root-config-from-invocation-dir): a
+// relative value joins the directory the .gaze.yaml lookup anchored on,
+// whether or not a .gaze.yaml was found there. Returns empty string if
+// the file doesn't exist or is empty.
+func resolveConfigBaselinePath(cfgFile, configDir string) string {
 	p := cfgFile
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(moduleDir, p)
+		p = filepath.Join(configDir, p)
 	}
 	if isNonEmptyFile(p) {
 		return p
@@ -1009,10 +1097,17 @@ func isNonEmptyFile(path string) bool {
 // parse and IO errors are fatal. Otherwise, they are silently
 // skipped (the shell-redirect race on empty files).
 //
-// Historical absolute-path baselines are reconciled to module-relative
-// form before comparison (issue #330, design D1/D4): a parsed but
-// unreconcilable baseline is a hard error in both explicit and
-// auto-detected modes — silently skipping it would convert a false
+// moduleDir and configDir split the baseline's two anchors (design D4
+// of openspec/changes/analysis-root-config-from-invocation-dir): the
+// comparison settings — epsilon and the new-function thresholds — are
+// read from <configDir>/.gaze.yaml (the invocation-side config dir
+// when --analysis-root is set), while historical absolute-path
+// baselines are reconciled to module-relative form against moduleDir,
+// the analysis module directory (issue #330, design D1/D4): the
+// baseline file's location and the module its function paths refer to
+// are separate concerns — only the former follows the config dir. A
+// parsed but unreconcilable baseline is a hard error in both explicit
+// and auto-detected modes — silently skipping it would convert a false
 // failure into a silent false pass of a governance gate (design D3).
 func loadAndCompare(
 	baselinePath string,
@@ -1020,6 +1115,7 @@ func loadAndCompare(
 	baselineRoot string,
 	current *crap.Report,
 	moduleDir string,
+	configDir string,
 	stderr io.Writer,
 ) (*crap.ComparisonResult, error) {
 	baseline, err := openAndLoadBaseline(baselinePath)
@@ -1050,7 +1146,7 @@ func loadAndCompare(
 			stats.Normalized)
 	}
 
-	cfg := config.LoadFromDir(moduleDir, stderr)
+	cfg := config.LoadFromDir(configDir, stderr)
 	opts := crap.CompareOptions{
 		Epsilon:                      cfg.Baseline.Epsilon,
 		NewFunctionThreshold:         cfg.Baseline.NewFunctionThreshold,
@@ -1183,21 +1279,24 @@ func checkCIThresholds(rpt *crap.Report, maxCrapload, maxGazeCrapload, maxCognit
 }
 
 // resolveBaselineAndCompare resolves the baseline file path using
-// resolveBaselinePath (D4 detection order: flag → config → default),
-// then loads the baseline, reconciles historical absolute paths
-// against moduleDir and baselineRoot (design D4), and compares it
-// against the current report. Returns nil, nil if no baseline is
-// configured.
+// resolveBaselinePath (D4 detection order: flag → config → default)
+// anchored on configDir, then loads the baseline, reconciles historical
+// absolute paths against moduleDir and baselineRoot (design D4), and
+// compares it against the current report with the comparison settings
+// read from configDir (design D4 of
+// analysis-root-config-from-invocation-dir: the invocation-side config
+// dir when --analysis-root is set, the analysis moduleDir when
+// omitted). Returns nil, nil if no baseline is configured.
 func resolveBaselineAndCompare(
-	baselinePath, baselineRoot, moduleDir string,
+	baselinePath, baselineRoot, moduleDir, configDir string,
 	stderr io.Writer,
 	rpt *crap.Report,
 ) (*crap.ComparisonResult, error) {
-	resolved, explicit := resolveBaselinePath(baselinePath, moduleDir, stderr)
+	resolved, explicit := resolveBaselinePath(baselinePath, configDir, stderr)
 	if resolved == "" {
 		return nil, nil
 	}
-	return loadAndCompare(resolved, explicit, baselineRoot, rpt, moduleDir, stderr)
+	return loadAndCompare(resolved, explicit, baselineRoot, rpt, moduleDir, configDir, stderr)
 }
 
 // writeCrapOutputAndSummary writes the CRAP report (comparison path or
@@ -1345,7 +1444,7 @@ automatically.`,
 	cmd.Flags().StringVar(&baselineRoot, "baseline-root", "",
 		"module root the baseline was generated under (reconciles historical absolute-path baselines from relocated checkouts)")
 	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
-		"analyze this directory as if gaze was started there; module/package/coverage/config discovery follows it, while explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config) and outputs still resolve from the invocation directory")
+		"analyze this directory as if gaze was started there; module/package/coverage discovery follows it, while .gaze.yaml discovery, the auto-detected .gaze/baseline.json, explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config), and outputs still resolve from the invocation directory")
 	cmd.Flags().StringVar(&gateOnChange, "gate-on-change", "",
 		"fail if changed functions exceed CRAP or GazeCRAP threshold (git ref or 'staged')")
 	cmd.Flags().StringVar(&analyzerFlag, "analyzer", "",
@@ -1445,8 +1544,11 @@ func runDocscanAnalyzer(
 ) (*apidoc.APICoverageReport, error) {
 	patterns := []string{p.pkgPath}
 
+	// Docscan sits outside the --analysis-root flag surface (prior
+	// design D5): the cwd-derived moduleDir stays both the session
+	// root and the config dir.
 	session, _, err := initExternalSession(
-		p.analyzerFlag, p.languageFlag, moduleDir, patterns, p.stderr)
+		p.analyzerFlag, p.languageFlag, moduleDir, moduleDir, patterns, p.stderr)
 	if err != nil {
 		return nil, fmt.Errorf("initializing analyzer: %w", err)
 	}
@@ -1570,12 +1672,33 @@ func runQuality(p qualityParams) error {
 	// keeps today's behavior byte-for-byte — resolveAnalysisRoot returns
 	// the process working directory with the same error wrapping — while
 	// an explicitly set --analysis-root is validated and canonicalized
-	// pre-flight and seeds every discovery path below: pattern
-	// resolution, exclude filtering, module loading, and the per-package
-	// quality pipeline.
+	// pre-flight and seeds every analysis-side path below: pattern
+	// resolution, exclude matching (patterns still match
+	// analysis-root-relative paths), module loading, and the per-package
+	// quality pipeline. Discovered configuration anchors the other way
+	// (openspec/changes/analysis-root-config-from-invocation-dir, design
+	// D3, AR-FR-004): the config dir derived below starts .gaze.yaml
+	// discovery at the invocation directory when the flag is set, so the
+	// classification thresholds and the exclude list come from the
+	// invocation side and a .gaze.yaml at the root is never consulted.
 	moduleDir, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
 	if err != nil {
 		return err
+	}
+
+	// Derive the invocation-side config dir (design D3, AR-FR-004): a
+	// flag-set run anchors .gaze.yaml discovery on the invocation
+	// directory via invocationConfigDir — exactly where an unredirected
+	// run looks, module-root narrowing and graceful fallback included,
+	// and loadConfig's own walk-up is unchanged either way. An omitted
+	// run keeps the resolveAnalysisRoot seed, so config discovery stays
+	// byte-identical to before the flag existed.
+	configDir := moduleDir
+	if p.analysisRootSet {
+		configDir, err = invocationConfigDir("", false)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Resolve package patterns to concrete package paths.
@@ -1587,7 +1710,7 @@ func runQuality(p qualityParams) error {
 		return fmt.Errorf("no packages found for patterns %v", p.patterns)
 	}
 
-	cfg, cfgErr := loadQualityConfig(p, moduleDir)
+	cfg, cfgErr := loadQualityConfig(p, configDir)
 	if cfgErr != nil {
 		return cfgErr
 	}
@@ -1676,14 +1799,29 @@ func runQualityWithExternalAnalyzer(p qualityParams) error {
 	// keeps the working-directory behavior byte-for-byte; an explicitly
 	// set --analysis-root is validated pre-flight and reaches the
 	// external session in place of the working directory — as the
-	// session's root_path and the test_mapping root argument.
+	// session's root_path and the test_mapping root argument. The
+	// session's discovered configuration anchors the other way (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004):
+	// a flag-set run derives the config dir from the raw invocation
+	// directory — external paths read the invocation directory's
+	// .gaze.yaml directly, mirroring the omitted flag's
+	// working-directory read — so the analyzer command and exclude list
+	// come from the invocation side and the root's .gaze.yaml is never
+	// consulted.
 	moduleDir, err := resolveAnalysisRoot(p.analysisRoot, p.analysisRootSet, p.stderr)
 	if err != nil {
 		return err
 	}
+	configDir := moduleDir
+	if p.analysisRootSet {
+		configDir, err = invocationConfigDir("", true)
+		if err != nil {
+			return err
+		}
+	}
 
 	session, providers, err := initExternalSession(
-		p.analyzerFlag, p.languageFlag, moduleDir, p.patterns, p.stderr)
+		p.analyzerFlag, p.languageFlag, moduleDir, configDir, p.patterns, p.stderr)
 	if err != nil {
 		return err
 	}
@@ -1886,9 +2024,15 @@ func loadTestPackage(dir, pkgPath string) (*packages.Package, error) {
 
 // loadQualityConfig normalizes threshold values (0 → -1 for "unset")
 // and loads the classify config from the config file or defaults.
-// searchDir is the analysis root: empty-path `.gaze.yaml` discovery
-// starts there, so discovered config follows the analyzed tree
-// (design D4, AR-FR-004).
+// searchDir is the config dir (openspec/changes/
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004): with
+// --analysis-root set it is derived from the invocation directory, so
+// discovered config follows the invocation side and a .gaze.yaml at the
+// analysis root is never consulted; with the flag omitted it is the
+// resolveAnalysisRoot result, byte-identical to before the flag
+// existed. Empty-path `.gaze.yaml` discovery starts there and walks up
+// to the enclosing module root inside loadConfig; an explicit --config
+// path bypasses the search entirely (AR-FR-005).
 func loadQualityConfig(p qualityParams, searchDir string) (*config.GazeConfig, error) {
 	contractualThresh := p.contractualThresh
 	if contractualThresh == 0 {
@@ -2240,7 +2384,7 @@ Packages without test files are skipped with a warning.`,
 	cmd.Flags().StringVar(&configPath, "config", "",
 		"path to .gaze.yaml config file (default: search CWD)")
 	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
-		"analyze this directory as if gaze was started there; module/package/coverage/config discovery follows it, while explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config) and outputs still resolve from the invocation directory")
+		"analyze this directory as if gaze was started there; module/package/coverage discovery follows it, while .gaze.yaml discovery, the auto-detected .gaze/baseline.json, explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config), and outputs still resolve from the invocation directory")
 	cmd.Flags().IntVar(&contractualThresh, "contractual-threshold", -1,
 		"override contractual confidence threshold (default: from config or 80)")
 	cmd.Flags().IntVar(&incidentalThresh, "incidental-threshold", -1,
@@ -2495,6 +2639,23 @@ func runReport(p reportParams) error {
 		return err
 	}
 
+	// Config discovery anchors on the invocation directory when
+	// --analysis-root redirects the analysis (design D2/D3, AR-FR-004):
+	// the pipeline steps, the external session, and the report's
+	// docscan step read .gaze.yaml there — never from the root — while
+	// resolveReportModuleDir keeps feeding every analysis-side seed
+	// (packages, coverage, scan tree, session root_path). A flag-omitted
+	// run keeps the module dir, byte-identical to before the flag
+	// existed, and never calls the helper (the runCrap/runQuality
+	// omitted-run precedent).
+	configDir := moduleDir
+	if p.analysisRootSet {
+		configDir, err = invocationConfigDir("", p.analyzerFlag != "" || p.languageFlag != "")
+		if err != nil {
+			return err
+		}
+	}
+
 	// Text mode is the only AI-assisted format, so it is the only one that
 	// could be tempted to read the project's interactive prompt (FR-025).
 	if p.format == "text" {
@@ -2510,6 +2671,7 @@ func runReport(p reportParams) error {
 	opts := aireport.RunnerOptions{
 		Patterns:        p.patterns,
 		ModuleDir:       moduleDir,
+		ConfigDir:       configDir,
 		Adapter:         aiAdapter,
 		AdapterCfg:      adapterCfg,
 		Format:          p.format,
@@ -2528,7 +2690,7 @@ func runReport(p reportParams) error {
 		Context:   p.ctx,
 	}
 
-	cleanup, err := applyReportAnalyzeFunc(&opts, p, moduleDir, sections)
+	cleanup, err := applyReportAnalyzeFunc(&opts, p, moduleDir, configDir, sections)
 	if err != nil {
 		return err
 	}
@@ -2656,6 +2818,50 @@ func resolveAnalysisRootWithEval(flagValue string, explicitlySet bool, stderr io
 	return canonical, nil
 }
 
+// invocationConfigDir resolves the directory that discovered configuration
+// (the .gaze.yaml walk and the auto-detected baseline) anchors on when
+// --analysis-root redirects the analysis
+// (openspec/changes/analysis-root-config-from-invocation-dir, design D2,
+// AR-FR-004): the invocation directory — where gaze was started — never
+// the analysis root. An empty invocationDir means the caller holds no
+// pre-root seed (runQuality and runReport resolve the root without one) and
+// derives from the process working directory, so a getwd failure fails the
+// run pre-flight (the AR-FR-001 error style); runCrap passes its pre-root
+// moduleDir seed so flag-set behavior stays testable through the params
+// struct with no chdir (design D3). Go-native paths narrow to the enclosing
+// module root via loader.FindModuleRoot — gaze started inside a submodule
+// discovers the root .gaze.yaml exactly as an unredirected run does —
+// degrading gracefully to the raw invocation directory when no module
+// encloses it: an invocation directory outside any module still analyzes
+// the root with default configuration. External-analyzer paths return the
+// raw invocation directory verbatim, mirroring initExternalSession's direct
+// config.LoadFromDir read — a Node/Python project has no go.mod to walk
+// up to.
+func invocationConfigDir(invocationDir string, external bool) (string, error) {
+	return invocationConfigDirWith(invocationDir, external, os.Getwd)
+}
+
+// invocationConfigDirWith is the testable core of invocationConfigDir; only
+// getwd is injectable because the remaining behavior — the FindModuleRoot
+// walk and its graceful fallback — is deterministically exercisable through
+// real temp-dir fixtures (the resolveAnalysisRootWithEval precedent).
+func invocationConfigDirWith(invocationDir string, external bool, getwd func() (string, error)) (string, error) {
+	if invocationDir == "" {
+		cwd, err := getwd()
+		if err != nil {
+			return "", fmt.Errorf("getting working directory: %w", err)
+		}
+		invocationDir = cwd
+	}
+	if external {
+		return invocationDir, nil
+	}
+	if moduleRoot, findErr := loader.FindModuleRoot(invocationDir); findErr == nil {
+		return moduleRoot, nil
+	}
+	return invocationDir, nil
+}
+
 // resolveReportModuleDir resolves the directory the analysis runs from: the
 // resolved analysis root for external analyzers (returned verbatim — the
 // project may not be a Go module) and the Go module root found from the
@@ -2729,12 +2935,17 @@ func reportSections(p reportParams) (aireport.SectionSet, error) {
 // seam, the external-analyzer pipeline, or the production default. Either
 // --analyzer or --language alone selects the external pipeline, matching
 // runCrap/runQuality/runDocscan; the external gate stays ahead of the
-// injected test seam. The returned cleanup closes the analyzer session; it
-// is a no-op otherwise.
-func applyReportAnalyzeFunc(opts *aireport.RunnerOptions, p reportParams, moduleDir string, sections aireport.SectionSet) (func(), error) {
+// injected test seam. moduleDir roots the external session (its root_path,
+// AR-FR-006) while configDir anchors the session's discovered configuration
+// — the analyzer command and the exclude list (AR-FR-004,
+// analysis-root-config-from-invocation-dir design D3): runReport passes its
+// invocation-derived config dir, and a flag-omitted run passes the module
+// dir. The returned cleanup closes the analyzer session; it is a no-op
+// otherwise.
+func applyReportAnalyzeFunc(opts *aireport.RunnerOptions, p reportParams, moduleDir, configDir string, sections aireport.SectionSet) (func(), error) {
 	if p.analyzerFlag != "" || p.languageFlag != "" {
 		analyzeFunc, cleanup, err := buildExternalReportAnalyzeFunc(
-			p.ctx, p.analyzerFlag, p.languageFlag, moduleDir, p.patterns, p.stderr, sections.Steps(),
+			p.ctx, p.analyzerFlag, p.languageFlag, moduleDir, configDir, p.patterns, p.stderr, sections.Steps(),
 		)
 		if err != nil {
 			return nil, err
@@ -2804,23 +3015,28 @@ func reportBranch() string {
 // selected report steps against an external analyzer. CRAP comes from the
 // analyzer's complexity, coverage, and side-effect methods; quality and
 // classification come from its optional test_mapping method; docscan uses
-// the optional doc_coverage method. Returns the analyze function, a
-// cleanup function (to close the session), and an error.
+// the optional doc_coverage method. moduleDir roots the session (its
+// root_path, AR-FR-006) while configDir anchors the session's discovered
+// configuration — the analyzer command and the exclude list (AR-FR-004,
+// analysis-root-config-from-invocation-dir design D3): runReport passes its
+// invocation-derived config dir, and a flag-omitted run passes the module
+// dir. Returns the analyze function, a cleanup function (to close the
+// session), and an error.
 func buildExternalReportAnalyzeFunc(
 	ctx context.Context,
-	analyzerFlag, languageFlag, moduleDir string,
+	analyzerFlag, languageFlag, moduleDir, configDir string,
 	patterns []string,
 	stderr io.Writer,
 	selected aireport.StepSet,
 ) (func([]string, string) (*aireport.ReportPayload, error), func(), error) {
 	session, providers, err := initExternalSession(
-		analyzerFlag, languageFlag, moduleDir, patterns, stderr)
+		analyzerFlag, languageFlag, moduleDir, configDir, patterns, stderr)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	analyzeFunc := func(pats []string, modDir string) (*aireport.ReportPayload, error) {
-		return runExternalReport(ctx, pats, modDir, providers, session, stderr, selected)
+		return runExternalReport(ctx, pats, modDir, configDir, providers, session, stderr, selected)
 	}
 
 	cleanup := func() { _ = session.Close() }
@@ -2959,13 +3175,15 @@ func applyExternalReportCRAP(payload *aireport.ReportPayload, pats []string, mod
 }
 
 // applyExternalReportDocscan fills payload with the docscan step when the
-// analyzer exposes the optional doc_coverage method.
-func applyExternalReportDocscan(ctx context.Context, payload *aireport.ReportPayload, modDir string, sess *adapter.Session, stderr io.Writer) {
+// analyzer exposes the optional doc_coverage method. modDir keeps the scan
+// tree root-anchored while configDir anchors the .gaze.yaml load (AR-FR-004,
+// design D3).
+func applyExternalReportDocscan(ctx context.Context, payload *aireport.ReportPayload, modDir, configDir string, sess *adapter.Session, stderr io.Writer) {
 	if sess == nil {
 		return
 	}
 
-	docscanJSON, err := aireport.RunDocscanStep(ctx, modDir, sess, stderr)
+	docscanJSON, err := aireport.RunDocscanStep(ctx, modDir, configDir, sess, stderr)
 	if err != nil {
 		msg := err.Error()
 		payload.Errors.Docscan = &msg
@@ -2980,8 +3198,11 @@ func applyExternalReportDocscan(ctx context.Context, payload *aireport.ReportPay
 // Each selected step is gated independently so a focused section set —
 // `--sections=quality` or `--sections=classification`, for example — runs
 // exactly the steps it renders instead of publishing an empty report by
-// omission.
-func runExternalReport(ctx context.Context, pats []string, modDir string, providers *adapter.Providers, sess *adapter.Session, stderr io.Writer, selected aireport.StepSet) (*aireport.ReportPayload, error) {
+// omission. moduleDir roots every analysis-side seed (patterns, the quality
+// section, the session's root_path, AR-FR-006) while configDir anchors the
+// docscan step's .gaze.yaml load (AR-FR-004, design D3): an invocation-side
+// config dir never redirects the analysis.
+func runExternalReport(ctx context.Context, pats []string, modDir, configDir string, providers *adapter.Providers, sess *adapter.Session, stderr io.Writer, selected aireport.StepSet) (*aireport.ReportPayload, error) {
 	payload := &aireport.ReportPayload{}
 
 	if selected.CRAP {
@@ -2999,7 +3220,7 @@ func runExternalReport(ctx context.Context, pats []string, modDir string, provid
 	// doc_coverage protocol method), so run it when selected and a session
 	// is available.
 	if selected.Docscan {
-		applyExternalReportDocscan(ctx, payload, modDir, sess, stderr)
+		applyExternalReportDocscan(ctx, payload, modDir, configDir, sess, stderr)
 	}
 
 	return payload, nil
@@ -3106,7 +3327,7 @@ Examples:
 	cmd.Flags().StringVar(&analyzerFlag, "analyzer", "", "external analyzer binary (e.g., snake-eyes)")
 	cmd.Flags().StringVar(&languageFlag, "language", "", "target language for analyzer discovery (e.g., python)")
 	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
-		"analyze this directory as if gaze was started there; module/package/coverage/config discovery follows it, while explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config) and outputs still resolve from the invocation directory")
+		"analyze this directory as if gaze was started there; module/package/coverage discovery follows it, while .gaze.yaml discovery, the auto-detected .gaze/baseline.json, explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config), and outputs still resolve from the invocation directory")
 	cmd.Flags().BoolVar(&testShortFlag, "test-short", false, "pass -short to internal go test invocation (faster, less accurate coverage)")
 
 	return cmd

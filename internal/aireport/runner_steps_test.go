@@ -39,7 +39,8 @@ func TestRunCRAPStep_RealPackage(t *testing.T) {
 	res, err := runCRAPStep(
 		[]string{"github.com/unbound-force/gaze/v2/internal/config"},
 		modRoot,
-		"", // no pre-generated profile — use internal generation
+		modRoot, // config dir — flag-omitted shape
+		"",      // no pre-generated profile — use internal generation
 		io.Discard,
 		nil,   // no contract coverage callback
 		false, // short
@@ -63,7 +64,7 @@ func TestRunDocscanStep_RealModuleDir(t *testing.T) {
 		t.Skip("skipping: runs real docscan pipeline")
 	}
 	modRoot := findModuleRoot(t)
-	raw, err := RunDocscanStep(context.Background(), modRoot, nil, io.Discard)
+	raw, err := RunDocscanStep(context.Background(), modRoot, modRoot, nil, io.Discard)
 	if err != nil {
 		t.Fatalf("RunDocscanStep: %v", err)
 	}
@@ -89,6 +90,7 @@ func TestRunCRAPStep_WithCoverProfile(t *testing.T) {
 	res, err := runCRAPStep(
 		[]string{"github.com/unbound-force/gaze/v2/internal/crap"},
 		modRoot,
+		modRoot, // config dir — flag-omitted shape
 		fixture,
 		io.Discard,
 		nil,   // no contract coverage callback
@@ -167,7 +169,7 @@ func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
 		allDegraded:  true,
 	}
 
-	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "cover.out", io.Discard, provider, true)
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), t.TempDir(), "cover.out", io.Discard, provider, true)
 
 	if !opts.SSAAllDegraded {
 		t.Error("opts.SSAAllDegraded = false, want true (the flag the provider stashed)")
@@ -200,7 +202,7 @@ func TestBuildCRAPStepOptions_PrebuiltDegradedDetails(t *testing.T) {
 // opts.SSADegradedDetails nil and opts.SSAAllDegraded false.
 func TestBuildCRAPStepOptions_HealthyProviderNilDetails(t *testing.T) {
 	provider := &fakeDetailerCC{}
-	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, false)
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), t.TempDir(), "", io.Discard, provider, false)
 	if opts.SSADegradedDetails != nil {
 		t.Errorf("opts.SSADegradedDetails = %+v, want nil on healthy build", opts.SSADegradedDetails)
 	}
@@ -222,7 +224,7 @@ func TestBuildCRAPStepOptions_HealthyProviderNilDetails(t *testing.T) {
 // path: no provider is installed and no details are set, matching the
 // pre-T019 behavior for line-coverage-only CRAP reports.
 func TestBuildCRAPStepOptions_NilProviderPassthrough(t *testing.T) {
-	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, nil, true)
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), t.TempDir(), "", io.Discard, nil, true)
 	if opts.ContractCoverageProvider != nil {
 		t.Errorf("opts.ContractCoverageProvider = %T, want nil", opts.ContractCoverageProvider)
 	}
@@ -240,7 +242,7 @@ func TestBuildCRAPStepOptions_NilProviderPassthrough(t *testing.T) {
 // during option assembly.
 func TestBuildCRAPStepOptions_NonDetailerProviderPassthrough(t *testing.T) {
 	provider := &fakePlainCC{}
-	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), "", io.Discard, provider, true)
+	opts := buildCRAPStepOptions([]string{"./..."}, t.TempDir(), t.TempDir(), "", io.Discard, provider, true)
 	if same, ok := opts.ContractCoverageProvider.(*fakePlainCC); !ok || same != provider {
 		t.Errorf("opts.ContractCoverageProvider = %T, want the original provider passed through", opts.ContractCoverageProvider)
 	}
@@ -270,8 +272,9 @@ func TestRunProductionPipeline_RealPackage(t *testing.T) {
 		context.Background(),
 		[]string{"github.com/unbound-force/gaze/v2/internal/config"},
 		modRoot,
-		"",    // no pre-generated profile — use internal generation
-		false, // testShort
+		modRoot, // config dir — flag-omitted shape
+		"",      // no pre-generated profile — use internal generation
+		false,   // testShort
 		io.Discard,
 		pipelineStepFuncs{},   // zero value = real step functions
 		AllSections().Steps(), // every section selected
@@ -532,7 +535,7 @@ func TestRunQualityForPackage_DI_SSADegradedNoCause(t *testing.T) {
 
 func TestRunQualityStep_DI_SinglePackage(t *testing.T) {
 	deps := fakeDepsSuccess()
-	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", io.Discard, deps)
+	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -573,7 +576,7 @@ func TestRunQualityStep_DI_MultiplePackages(t *testing.T) {
 	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
 		return []string{"fake/pkg1", "fake/pkg2"}, nil
 	}
-	result, err := runQualityStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	result, err := runQualityStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -595,7 +598,7 @@ func TestRunQualityStep_DI_ResolveError(t *testing.T) {
 	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
 		return nil, fmt.Errorf("resolve failed")
 	}
-	_, err := runQualityStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	_, err := runQualityStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err == nil {
 		t.Fatal("expected error on resolve failure")
 	}
@@ -609,7 +612,7 @@ func TestRunQualityStep_DI_ResolveEmpty(t *testing.T) {
 	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
 		return []string{}, nil
 	}
-	_, err := runQualityStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	_, err := runQualityStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err == nil {
 		t.Fatal("expected error on empty resolve result")
 	}
@@ -631,7 +634,7 @@ func TestRunQualityStep_DI_SSADegradation(t *testing.T) {
 			}},
 		}, nil
 	}
-	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", io.Discard, deps)
+	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -697,7 +700,7 @@ func TestRunQualityStep_DI_SSAPartialDegradation(t *testing.T) {
 		}
 		return []taxonomy.QualityReport{syntheticQualityReport("Foo")}, summary, nil
 	}
-	result, err := runQualityStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	result, err := runQualityStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -739,7 +742,7 @@ func TestRunQualityStep_DI_SkippedTestsPropagation(t *testing.T) {
 			SkippedTestNames: []string{"TestA", "TestB", "TestC"},
 		}, nil
 	}
-	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", io.Discard, deps)
+	result, err := runQualityStep([]string{"fake/pkg"}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -773,7 +776,7 @@ func TestRunClassifyStep_DI_Success(t *testing.T) {
 	deps.classifyResults = func(results []taxonomy.AnalysisResult, _, _ string, _ *config.GazeConfig, _ []*packages.Package) ([]taxonomy.AnalysisResult, error) {
 		return results, nil // passthrough — labels already set
 	}
-	result, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	result, err := runClassifyStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -796,7 +799,7 @@ func TestRunClassifyStep_DI_ResolveError(t *testing.T) {
 	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
 		return nil, fmt.Errorf("resolve failed")
 	}
-	_, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	_, err := runClassifyStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err == nil {
 		t.Fatal("expected error on resolve failure")
 	}
@@ -810,7 +813,7 @@ func TestRunClassifyStep_DI_ResolveEmpty(t *testing.T) {
 	deps.resolvePackagePaths = func(_ []string, _ string) ([]string, error) {
 		return []string{}, nil
 	}
-	_, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	_, err := runClassifyStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err == nil {
 		t.Fatal("expected error on empty resolve result")
 	}
@@ -833,7 +836,7 @@ func TestRunClassifyStep_DI_AnalysisErrorSkip(t *testing.T) {
 		}
 		return syntheticAnalysisResult(pattern, "Bar", &contractual), nil
 	}
-	result, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	result, err := runClassifyStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -858,7 +861,7 @@ func TestRunClassifyStep_DI_EmptyResultsSkip(t *testing.T) {
 		}
 		return syntheticAnalysisResult(pattern, "Baz", &contractual), nil
 	}
-	result, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	result, err := runClassifyStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -882,7 +885,7 @@ func TestRunClassifyStep_DI_ClassifyErrorSkip(t *testing.T) {
 		}
 		return results, nil
 	}
-	result, err := runClassifyStep([]string{"./..."}, "/tmp", io.Discard, deps)
+	result, err := runClassifyStep([]string{"./..."}, "/tmp", "/tmp", io.Discard, deps)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -940,7 +943,7 @@ func TestRunDocscanStep_WithSession(t *testing.T) {
 	}
 	defer func() { _ = sess.Close() }()
 
-	raw, err := RunDocscanStep(context.Background(), moduleDir, sess, &stderr)
+	raw, err := RunDocscanStep(context.Background(), moduleDir, moduleDir, sess, &stderr)
 	if err != nil {
 		t.Fatalf("RunDocscanStep: %v", err)
 	}
@@ -981,7 +984,7 @@ func TestRunDocscanStep_GracefulDegradation(t *testing.T) {
 	}
 	defer func() { _ = sess.Close() }()
 
-	raw, err := RunDocscanStep(context.Background(), moduleDir, sess, &stderr)
+	raw, err := RunDocscanStep(context.Background(), moduleDir, moduleDir, sess, &stderr)
 	if err != nil {
 		t.Fatalf("RunDocscanStep: %v", err)
 	}

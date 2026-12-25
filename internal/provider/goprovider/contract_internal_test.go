@@ -99,6 +99,7 @@ func TestBuildContractCoverageFunc_InvalidPattern(t *testing.T) {
 	fn, _, _, allDegraded := BuildContractCoverageFunc(
 		[]string{"github.com/nonexistent/package/does/not/exist"},
 		t.TempDir(),
+		"",
 		&buf,
 	)
 	if allDegraded {
@@ -120,7 +121,7 @@ func TestBuildContractCoverageFunc_WelltestedPackage(t *testing.T) {
 	pattern := "github.com/unbound-force/gaze/v2/internal/quality/testdata/src/welltested"
 
 	var buf bytes.Buffer
-	fn, _, _, allDegraded := BuildContractCoverageFunc([]string{pattern}, ".", &buf)
+	fn, _, _, allDegraded := BuildContractCoverageFunc([]string{pattern}, ".", "", &buf)
 
 	if allDegraded {
 		t.Error("allDegraded = true, want false for a healthy well-tested package")
@@ -967,7 +968,7 @@ func TestBuildContractCoverageFuncImpl_ResolveError(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn != nil {
 		t.Fatal("expected nil function when resolve fails")
@@ -994,7 +995,7 @@ func TestBuildContractCoverageFuncImpl_EmptyPkgPaths(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn != nil {
 		t.Fatal("expected nil function for empty package paths")
@@ -1028,7 +1029,7 @@ func TestBuildContractCoverageFuncImpl_BothMapsEmpty(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn != nil {
 		t.Fatal("expected nil function when both maps are empty")
@@ -1054,7 +1055,7 @@ func TestBuildContractCoverageFuncImpl_ClosureFound(t *testing.T) {
 	deps := successBCCFDeps()
 	var stderr bytes.Buffer
 	fn, _, _, _ := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn == nil {
 		t.Fatal("expected non-nil closure")
@@ -1089,7 +1090,7 @@ func TestBuildContractCoverageFuncImpl_ClosureNoTestCoverage(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	fn, _, _, _ := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn == nil {
 		t.Fatal("expected non-nil closure")
@@ -1107,7 +1108,7 @@ func TestBuildContractCoverageFuncImpl_ClosureNoEffects(t *testing.T) {
 	deps := successBCCFDeps()
 	var stderr bytes.Buffer
 	fn, _, _, _ := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn == nil {
 		t.Fatal("expected non-nil closure")
@@ -1145,7 +1146,7 @@ func TestBuildContractCoverageFuncImpl_HappyPath(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	fn, degraded, details, allDegraded := buildContractCoverageFuncImpl(
-		[]string{"./..."}, ".", &stderr, deps,
+		[]string{"./..."}, ".", "", &stderr, deps,
 	)
 	if fn == nil {
 		t.Fatal("expected non-nil closure")
@@ -1209,5 +1210,75 @@ func TestBuildContractCoverageFuncImpl_HappyPath(t *testing.T) {
 	}
 	if info.Reason != "no_effects_detected" {
 		t.Errorf("expected Reason=%q, got %q", "no_effects_detected", info.Reason)
+	}
+}
+
+// TestBuildContractCoverageFuncImpl_ConfigDirZeroValueReadsModuleDir pins
+// the zero-value contract of the configDir parameter (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004): an
+// empty configDir keeps the .gaze.yaml read anchored on moduleDir,
+// byte-identical to before the split existed, so un-migrated callers
+// behave exactly as they always have.
+func TestBuildContractCoverageFuncImpl_ConfigDirZeroValueReadsModuleDir(t *testing.T) {
+	var gotConfigDir string
+	deps := successBCCFDeps()
+	deps.loadConfig = func(dir string, _ io.Writer) *config.GazeConfig {
+		gotConfigDir = dir
+		return config.DefaultConfig()
+	}
+	var stderr bytes.Buffer
+	fn, _, _, _ := buildContractCoverageFuncImpl(
+		[]string{"./..."}, "/analysis/root", "", &stderr, deps,
+	)
+	if fn == nil {
+		t.Fatal("expected non-nil closure")
+	}
+	if gotConfigDir != "/analysis/root" {
+		t.Errorf("config read anchored on %q, want moduleDir %q (zero-value behavior)",
+			gotConfigDir, "/analysis/root")
+	}
+}
+
+// TestBuildContractCoverageFuncImpl_ConfigDirReadsInvocationDir pins the
+// flag-set half of the split (AR-FR-004): a non-empty configDir moves the
+// .gaze.yaml read to the invocation side while package resolution and the
+// coverage pipeline stay anchored on moduleDir — the analysis root is
+// never the config source.
+func TestBuildContractCoverageFuncImpl_ConfigDirReadsInvocationDir(t *testing.T) {
+	const (
+		moduleDir = "/analysis/root"
+		configDir = "/invocation/dir"
+	)
+	var gotConfigDir, gotResolveDir, gotCoverageDir string
+	deps := successBCCFDeps()
+	deps.loadConfig = func(dir string, _ io.Writer) *config.GazeConfig {
+		gotConfigDir = dir
+		return config.DefaultConfig()
+	}
+	deps.resolvePackagePaths = func(_ []string, dir string, _ io.Writer) ([]string, error) {
+		gotResolveDir = dir
+		return []string{"example.com/pkg"}, nil
+	}
+	deps.buildCoverageMapFn = func(_ []string, dir string, _ *config.GazeConfig, _ io.Writer, _ ...contractCoverageDeps) (map[string]crap.ContractCoverageInfo, []string, []taxonomy.SSADegradedPackage) {
+		gotCoverageDir = dir
+		return map[string]crap.ContractCoverageInfo{
+			"pkg:DoWork": {Percentage: 75.0},
+		}, nil, nil
+	}
+	var stderr bytes.Buffer
+	fn, _, _, _ := buildContractCoverageFuncImpl(
+		[]string{"./..."}, moduleDir, configDir, &stderr, deps,
+	)
+	if fn == nil {
+		t.Fatal("expected non-nil closure")
+	}
+	if gotConfigDir != configDir {
+		t.Errorf("config read anchored on %q, want the config dir %q", gotConfigDir, configDir)
+	}
+	if gotResolveDir != moduleDir {
+		t.Errorf("package resolution anchored on %q, want moduleDir %q", gotResolveDir, moduleDir)
+	}
+	if gotCoverageDir != moduleDir {
+		t.Errorf("coverage pipeline anchored on %q, want moduleDir %q", gotCoverageDir, moduleDir)
 	}
 }

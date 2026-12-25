@@ -153,7 +153,7 @@ func TestBuildContractCoverageFunc_ResolvesInRootWhileCwdElsewhere(t *testing.T)
 	t.Chdir(scratch)
 
 	var stderr bytes.Buffer
-	ccFunc, degradedPkgs, degradedDetails, allDegraded := BuildContractCoverageFunc([]string{"./..."}, root, &stderr)
+	ccFunc, degradedPkgs, degradedDetails, allDegraded := BuildContractCoverageFunc([]string{"./..."}, root, "", &stderr)
 
 	if allDegraded {
 		t.Error("expected allDegraded=false for a healthy fixture module")

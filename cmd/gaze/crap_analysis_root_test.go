@@ -6,10 +6,11 @@ package main
 // (t.Chdir) with a complete Go module in a separate t.TempDir, using a
 // hand-written coverage profile so the core contract never spawns a
 // nested `go test` (TC-011 — these tests run unguarded in -short). The
-// scenarios pin that every discovery step follows the resolved root —
-// module-root narrowing, package resolution, coverage resolution,
-// config discovery, auto-detected baseline resolution, and
-// report-path relativization:
+// analysis steps follow the resolved root — module-root narrowing,
+// package resolution, coverage resolution, and report-path
+// relativization — while discovered configuration follows the
+// invocation directory (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004):
 //
 //   - AR-FR-002: package discovery follows the root; a root without a
 //     module fails naming the root, distinguishable from a no-packages
@@ -17,7 +18,7 @@ package main
 //   - AR-FR-003: report paths are root-relative; no absolute root path
 //     leaks into the output.
 //   - AR-FR-004: config and the auto-detected baseline come from the
-//     root, never from the invocation directory.
+//     invocation directory, never from the root.
 //   - AR-FR-005: the explicit --coverprofile path still resolves from
 //     the invocation directory.
 //   - AR-FR-001: a symlinked root produces the canonical report.
@@ -62,9 +63,9 @@ func DoWork(n int) int {
 `
 
 // analysisRootLegacyGo holds a second exported function. The
-// config-discovery test excludes it through the root's .gaze.yaml, and
-// the coverage profile has no entry for it, so it scores 0% line
-// coverage with GazeCRAP unavailable.
+// config-discovery test excludes it through the invocation
+// directory's .gaze.yaml, and the coverage profile has no entry for
+// it, so it scores 0% line coverage with GazeCRAP unavailable.
 const analysisRootLegacyGo = `package pkg
 
 // LegacyHelper returns twice the input.
@@ -295,31 +296,35 @@ func TestRunCrap_AnalysisRootHermeticReportsRootModule(t *testing.T) {
 	}
 }
 
-// TestRunCrap_AnalysisRootConfigDiscoveredAtRoot pins AR-FR-004
-// "config is discovered at the root": the exclude list of the root's
-// .gaze.yaml is applied to the report, while a .gaze.yaml sitting in
-// the invocation directory is never consulted — its exclude list would
-// drop every fixture function if it were. (The delta spec's scenario
-// illustrates the requirement with a `crap_threshold` key; the
-// flagging threshold on `gaze crap` is the --crap-threshold flag, not
-// a config key, so this pin uses `exclude` — the config knob the crap
-// command actually applies from .gaze.yaml — which exercises the same
-// discovery contract: config loads start at the resolved root.)
-func TestRunCrap_AnalysisRootConfigDiscoveredAtRoot(t *testing.T) {
+// TestRunCrap_AnalysisRootConfigDiscoveredAtInvocationDir pins the
+// renamed AR-FR-004 "config is discovered at the invocation
+// directory": the exclude list of the invocation directory's
+// .gaze.yaml is applied to the report, while a .gaze.yaml sitting at
+// the root is never consulted — its exclude list would drop every
+// fixture function if it were. (The delta spec's scenario illustrates
+// the requirement with a `crap_threshold` key; the flagging threshold
+// on `gaze crap` is the --crap-threshold flag, not a config key, so
+// this pin uses `exclude` — the config knob the crap command actually
+// applies from .gaze.yaml — which exercises the same discovery
+// contract: config loads start at the invocation directory. The
+// scratch invocation dir lies in no module, so the derivation also
+// exercises the design D2 graceful fallback to the raw invocation
+// directory.)
+func TestRunCrap_AnalysisRootConfigDiscoveredAtInvocationDir(t *testing.T) {
 	root := writeAnalysisRootModule(t)
-	// Root config: exclude only the legacy file.
+	// Poison config at the root: excludes every fixture file. A run
+	// that consulted it would report zero functions.
 	if err := os.WriteFile(filepath.Join(root, ".gaze.yaml"),
-		[]byte("exclude:\n  - pkg/legacy.go\n"), 0o644); err != nil {
+		[]byte("exclude:\n  - pkg/work.go\n  - pkg/legacy.go\n"), 0o644); err != nil {
 		t.Fatalf("writing root .gaze.yaml: %v", err)
 	}
 
 	scratch := t.TempDir()
 	t.Chdir(scratch)
 	writeAnalysisRootCoverProfile(t, scratch, "coverage.out")
-	// Poison config at the invocation dir: excludes every fixture
-	// file. A run that consulted it would report zero functions.
+	// Invocation-dir config: exclude only the legacy file.
 	if err := os.WriteFile(filepath.Join(scratch, ".gaze.yaml"),
-		[]byte("exclude:\n  - pkg/work.go\n  - pkg/legacy.go\n"), 0o644); err != nil {
+		[]byte("exclude:\n  - pkg/legacy.go\n"), 0o644); err != nil {
 		t.Fatalf("writing scratch .gaze.yaml: %v", err)
 	}
 
@@ -332,11 +337,11 @@ func TestRunCrap_AnalysisRootConfigDiscoveredAtRoot(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &rpt); err != nil {
 		t.Fatalf("parsing JSON output: %v\noutput:\n%s", err, stdout.String())
 	}
-	// Root config applied (TotalFunctions 1); neither-config case
-	// would report 2, scratch-config case 0 — the count discriminates
+	// Invocation-dir config applied (TotalFunctions 1); neither-config
+	// case would report 2, root-poison case 0 — the count discriminates
 	// all three.
 	if rpt.Summary.TotalFunctions != 1 {
-		t.Errorf("TotalFunctions = %d, want 1 (root config excludes pkg/legacy.go); scores: %+v",
+		t.Errorf("TotalFunctions = %d, want 1 (invocation-dir config excludes pkg/legacy.go); scores: %+v",
 			rpt.Summary.TotalFunctions, rpt.Scores)
 	}
 	doWork := findAnalysisRootScore(t, &rpt, "DoWork")
@@ -345,20 +350,25 @@ func TestRunCrap_AnalysisRootConfigDiscoveredAtRoot(t *testing.T) {
 	}
 	for _, s := range rpt.Scores {
 		if s.Function == "LegacyHelper" {
-			t.Error("LegacyHelper must be excluded by the root .gaze.yaml (AR-FR-004)")
+			t.Error("LegacyHelper must be excluded by the invocation dir's .gaze.yaml (AR-FR-004)")
 		}
 	}
 }
 
-// TestRunCrap_AnalysisRootAutoDetectedBaselineFromRoot pins AR-FR-004
-// "the auto-detected baseline comes from the root": with
-// .gaze/baseline.json at the root, no --baseline flag, and no .gaze/
-// directory in the invocation dir, the run performs the baseline
-// comparison against the root's file. The baseline keys DoWork by its
-// root-relative path (pkg/work.go), so its "unchanged" classification
-// also proves the current report's paths are root-relative — an
-// absolute-path leak would miss the join and classify DoWork as new.
-func TestRunCrap_AnalysisRootAutoDetectedBaselineFromRoot(t *testing.T) {
+// TestRunCrap_AnalysisRootAutoDetectedBaselineFromInvocationDir pins
+// the renamed AR-FR-004 "the auto-detected baseline comes from the
+// invocation directory": with .gaze/baseline.json at the invocation
+// directory, a decoy baseline at the root, and no --baseline flag,
+// the run performs the baseline comparison against the invocation
+// directory's file — the root's decoy is never read. The baseline
+// keys DoWork by its root-relative path (pkg/work.go), so its
+// "unchanged" classification also proves the current report's paths
+// are root-relative — an absolute-path leak would miss the join and
+// classify DoWork as new — and that reconciliation stays anchored on
+// the analysis root (design D4 of
+// analysis-root-config-from-invocation-dir; pinned directly in
+// TestResolveBaselineAndCompare_InvocationConfigDirSplit).
+func TestRunCrap_AnalysisRootAutoDetectedBaselineFromInvocationDir(t *testing.T) {
 	root := writeAnalysisRootModule(t)
 
 	// Baseline: DoWork at the exact score the current run produces
@@ -382,19 +392,42 @@ func TestRunCrap_AnalysisRootAutoDetectedBaselineFromRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshaling baseline: %v", err)
 	}
+
+	// Decoy baseline at the root: DoWork at a wildly different CRAP. A
+	// run that consulted it would classify DoWork as improved and
+	// carry baseline_crap 90 instead of 3.
+	decoy := &crap.Report{
+		Scores: []crap.Score{
+			{
+				Package: "pkg", Function: "DoWork", File: "pkg/work.go",
+				Line: 4, EndLine: 12, Complexity: 3,
+				LineCoverage: 100.0, CRAP: 90.0,
+			},
+		},
+	}
+	decoyData, err := json.Marshal(decoy)
+	if err != nil {
+		t.Fatalf("marshaling decoy baseline: %v", err)
+	}
 	if err := os.MkdirAll(filepath.Join(root, ".gaze"), 0o755); err != nil {
 		t.Fatalf("creating root .gaze dir: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, ".gaze", "baseline.json"), baselineData, 0o644); err != nil {
-		t.Fatalf("writing root baseline: %v", err)
+	if err := os.WriteFile(filepath.Join(root, ".gaze", "baseline.json"), decoyData, 0o644); err != nil {
+		t.Fatalf("writing root decoy baseline: %v", err)
 	}
 
-	// The invocation dir has no .gaze/ directory (the scenario's
-	// GIVEN): had baseline resolution started here, no comparison
-	// would run and stdout would carry the plain report instead.
+	// The invocation dir carries the real baseline (the scenario's
+	// GIVEN): baseline resolution starts here and never reaches the
+	// root's decoy.
 	scratch := t.TempDir()
 	t.Chdir(scratch)
 	writeAnalysisRootCoverProfile(t, scratch, "coverage.out")
+	if err := os.MkdirAll(filepath.Join(scratch, ".gaze"), 0o755); err != nil {
+		t.Fatalf("creating scratch .gaze dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, ".gaze", "baseline.json"), baselineData, 0o644); err != nil {
+		t.Fatalf("writing invocation-dir baseline: %v", err)
+	}
 
 	params, _, stdout, _ := newAnalysisRootCrapParams(scratch, root, "coverage.out", true)
 	if err := runCrap(params); err != nil {
@@ -402,7 +435,7 @@ func TestRunCrap_AnalysisRootAutoDetectedBaselineFromRoot(t *testing.T) {
 	}
 
 	// The comparison JSON envelope (not the plain report) proves the
-	// root's baseline was loaded and used.
+	// invocation dir's baseline was loaded and used.
 	var out struct {
 		Scores []struct {
 			Function     string   `json:"function"`
@@ -451,7 +484,7 @@ func TestRunCrap_AnalysisRootAutoDetectedBaselineFromRoot(t *testing.T) {
 		t.Errorf("DoWork file = %q, want root-relative %q", out.Scores[0].File, "pkg/work.go")
 	}
 	if out.Scores[0].BaselineCRAP == nil || *out.Scores[0].BaselineCRAP != 3.0 {
-		t.Errorf("DoWork baseline_crap = %v, want 3", out.Scores[0].BaselineCRAP)
+		t.Errorf("DoWork baseline_crap = %v, want 3 (the invocation-dir baseline; the root decoy carries 90)", out.Scores[0].BaselineCRAP)
 	}
 	// LegacyHelper is new (CRAP 2 is below the new-function threshold,
 	// so plain "new", not "new_violation")...
@@ -465,6 +498,107 @@ func TestRunCrap_AnalysisRootAutoDetectedBaselineFromRoot(t *testing.T) {
 		t.Errorf("removed_functions = %+v, want exactly RetiredHelper", out.RemovedFunctions)
 	} else if out.RemovedFunctions[0].Status != "removed" {
 		t.Errorf("RetiredHelper status = %q, want %q", out.RemovedFunctions[0].Status, "removed")
+	}
+}
+
+// TestRunCrap_AnalysisRootRootOnlyConfigNotUsed pins the delta
+// scenario "Root-only config is not used": with a .gaze.yaml only at
+// the root and none discoverable from the invocation directory, a
+// flag-set run proceeds with default configuration and never reads
+// the root's file. The root config carries a poison exclude list
+// covering both fixture files — a run that consulted it would report
+// zero functions, while default configuration reports both, so the
+// count discriminates every misread path. (.gaze.yaml carries no
+// CRAP-threshold key, so the exclude list is the config read that
+// discriminates; the spec scenario's wording — "proceeds with default
+// configuration" — is what this pins.)
+func TestRunCrap_AnalysisRootRootOnlyConfigNotUsed(t *testing.T) {
+	root := writeAnalysisRootModule(t)
+	if err := os.WriteFile(filepath.Join(root, ".gaze.yaml"),
+		[]byte("exclude:\n  - pkg/work.go\n  - pkg/legacy.go\n"), 0o644); err != nil {
+		t.Fatalf("writing root .gaze.yaml: %v", err)
+	}
+
+	// The invocation dir has no .gaze.yaml — the scenario's GIVEN.
+	scratch := t.TempDir()
+	t.Chdir(scratch)
+	writeAnalysisRootCoverProfile(t, scratch, "coverage.out")
+
+	params, _, stdout, _ := newAnalysisRootCrapParams(scratch, root, "coverage.out", true)
+	if err := runCrap(params); err != nil {
+		t.Fatalf("runCrap returned error: %v", err)
+	}
+
+	var rpt crap.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rpt); err != nil {
+		t.Fatalf("parsing JSON output: %v\noutput:\n%s", err, stdout.String())
+	}
+	if rpt.Summary.TotalFunctions != 2 {
+		t.Errorf("TotalFunctions = %d, want 2 (default configuration; the root's poison exclude must not apply); scores: %+v",
+			rpt.Summary.TotalFunctions, rpt.Scores)
+	}
+	findAnalysisRootScore(t, &rpt, "DoWork")
+	findAnalysisRootScore(t, &rpt, "LegacyHelper")
+}
+
+// TestRunCrap_AnalysisRootRootOnlyBaselineNotUsed pins the delta
+// scenario "Root-only baseline is not used": with a baseline only at
+// the root and none discoverable from the invocation directory, a
+// flag-set run with no --baseline flag behaves as though no baseline
+// exists — the output is the plain report, not the comparison
+// envelope. The root baseline carries DoWork at CRAP 90; a run that
+// read it would emit the comparison envelope (DoWork classified as
+// improved, baseline_crap 90, LegacyHelper new, a comparison object).
+// Plain report bytes — two scores and no comparison anywhere — are
+// reachable only when the root baseline is never read.
+func TestRunCrap_AnalysisRootRootOnlyBaselineNotUsed(t *testing.T) {
+	root := writeAnalysisRootModule(t)
+
+	// Decoy baseline at the root: DoWork at a wildly different CRAP.
+	decoy := &crap.Report{
+		Scores: []crap.Score{
+			{
+				Package: "pkg", Function: "DoWork", File: "pkg/work.go",
+				Line: 4, EndLine: 12, Complexity: 3,
+				LineCoverage: 100.0, CRAP: 90.0,
+			},
+		},
+	}
+	decoyData, err := json.Marshal(decoy)
+	if err != nil {
+		t.Fatalf("marshaling decoy baseline: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".gaze"), 0o755); err != nil {
+		t.Fatalf("creating root .gaze dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gaze", "baseline.json"), decoyData, 0o644); err != nil {
+		t.Fatalf("writing root baseline: %v", err)
+	}
+
+	// The invocation dir carries no baseline — the scenario's GIVEN.
+	scratch := t.TempDir()
+	t.Chdir(scratch)
+	writeAnalysisRootCoverProfile(t, scratch, "coverage.out")
+
+	params, _, stdout, _ := newAnalysisRootCrapParams(scratch, root, "coverage.out", true)
+	if err := runCrap(params); err != nil {
+		t.Fatalf("runCrap returned error: %v", err)
+	}
+
+	var rpt crap.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rpt); err != nil {
+		t.Fatalf("parsing JSON output: %v\noutput:\n%s", err, stdout.String())
+	}
+	if rpt.Summary.TotalFunctions != 2 {
+		t.Errorf("TotalFunctions = %d, want 2 (no baseline comparison at all)", rpt.Summary.TotalFunctions)
+	}
+	findAnalysisRootScore(t, &rpt, "DoWork")
+	findAnalysisRootScore(t, &rpt, "LegacyHelper")
+	if strings.Contains(stdout.String(), `"comparison"`) {
+		t.Errorf("output carries a baseline comparison, want none (the root-only baseline must not be read):\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), `"baseline_crap"`) {
+		t.Errorf("output carries baseline_crap fields, want none (no baseline comparison ran):\n%s", stdout.String())
 	}
 }
 
@@ -594,7 +728,16 @@ func TestRunCrap_AnalysisRootModuleRootErrors(t *testing.T) {
 //
 // The profile is passed as a relative path in every run, so AR-FR-005
 // (explicit file-path flags resolve from the invocation directory)
-// holds in all four forms.
+// holds in all four forms. The equivalence carries the config/baseline
+// exception (AR-FR-004, design D3 of
+// analysis-root-config-from-invocation-dir): the fixture plants no
+// .gaze.yaml or baseline anywhere, so every run discovers the same
+// (empty) configuration. A root-side config or baseline is exactly
+// what a flag-set run ignores — the as-if-cd equivalence never
+// covered root-side config discovery, and
+// TestRunCrap_AnalysisRootRootOnlyConfigNotUsed /
+// TestRunCrap_AnalysisRootRootOnlyBaselineNotUsed pin the other side
+// of that boundary.
 func TestRunCrap_AnalysisRootByteIdentity(t *testing.T) {
 	root := writeAnalysisRootModule(t)
 	writeAnalysisRootCoverProfile(t, root, "coverage.out")
@@ -652,8 +795,12 @@ func TestRunCrap_AnalysisRootByteIdentity(t *testing.T) {
 // the real GoContractCoverageProvider wired (stub dropped), a run from
 // a scratch invocation dir analyzes the root module's side effects,
 // classification, test mappings, and assertion coverage, so DoWork
-// carries real contract coverage and a quadrant. Guarded by
-// testing.Short because the pipeline builds SSA (TC-011; the
+// carries real contract coverage and a quadrant. The same
+// config/baseline exception as the byte-identity test applies: the
+// fixture plants no .gaze.yaml, so the pipeline's config read anchors
+// on the scratch invocation dir and finds defaults — with a root-side
+// config present, that read must keep ignoring it (AR-FR-004). Guarded
+// by testing.Short because the pipeline builds SSA (TC-011; the
 // goprovider-level dir contract is pinned unguarded in
 // internal/provider/goprovider/analysis_root_test.go).
 func TestRunCrap_AnalysisRootFullPipelineFromScratchCwd(t *testing.T) {
@@ -696,5 +843,107 @@ func TestRunCrap_AnalysisRootFullPipelineFromScratchCwd(t *testing.T) {
 	}
 	if rpt.Summary.GazeCRAPload == nil {
 		t.Error("Summary.GazeCRAPload is nil, want the pipeline's aggregate")
+	}
+}
+
+// TestRunCrap_AnalysisRootExternalAnalyzerConfigFromInvocationDir pins
+// the renamed AR-FR-004 on the crap external path — the crap-side twin
+// of the quality external test, through the one initExternalSession
+// seam all three flag-surface commands share: the analyzer command the
+// session discovers comes from the invocation-side config dir (tier-2
+// config discovery), never from the root's. The invocation dir arrives
+// through the pre-root moduleDir seed — the documented test seam
+// (design D3), no chdir required: runCrap derives the config dir from
+// that seed before overwriting it with the root. It declares a wrapper
+// around the fake analyzer for "python"; the root declares a poison
+// command that cannot spawn. A run that consulted the root's config
+// would fail initializing the analyzer; one that consulted no config
+// would fall through to tier-3 PATH convention and find nothing.
+// Success — a session that initializes and produces the fake
+// analyzer's CRAP scores — is reachable only through the
+// invocation-side config, and the wrapper's echoed initialize params
+// pin the other half of the split: root_path still receives the root
+// (AR-FR-006). Runs unguarded like its quality sibling (TC-011): the
+// fake analyzer is a stub subprocess and no nested `go test` is
+// involved.
+func TestRunCrap_AnalysisRootExternalAnalyzerConfigFromInvocationDir(t *testing.T) {
+	// The root models a non-Go project: the external crap path imposes
+	// no Go-module requirement.
+	root := t.TempDir()
+	rootCfg := `analyzers:
+  python:
+    command: /nonexistent/gaze-analyzer-poison
+    args: ["--stdio"]
+`
+	if err := os.WriteFile(filepath.Join(root, ".gaze.yaml"), []byte(rootCfg), 0o644); err != nil {
+		t.Fatalf("writing root .gaze.yaml: %v", err)
+	}
+
+	scratch := t.TempDir()
+	echoLog := filepath.Join(scratch, "echoed-init-params.log")
+	wrapper := filepath.Join(scratch, "echo-init-params.sh")
+	script := fmt.Sprintf("#!/bin/sh\nexec %q --echo-init-params \"$@\" 2>>%q\n", fakeBinaryPath, echoLog)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatalf("writing analyzer wrapper script: %v", err)
+	}
+	scratchCfg := fmt.Sprintf(`analyzers:
+  python:
+    command: %s
+    args: ["--stdio"]
+`, wrapper)
+	if err := os.WriteFile(filepath.Join(scratch, ".gaze.yaml"), []byte(scratchCfg), 0o644); err != nil {
+		t.Fatalf("writing scratch .gaze.yaml: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	opts := crap.DefaultOptions()
+	opts.Stderr = &stderr
+	err := runCrap(crapParams{
+		patterns:        []string{"./..."},
+		format:          "json",
+		opts:            opts,
+		moduleDir:       scratch, // the pre-root invocation-dir seed
+		languageFlag:    "python",
+		analysisRoot:    root,
+		analysisRootSet: true,
+		stdout:          &stdout,
+		stderr:          &stderr,
+	})
+	if err != nil {
+		t.Fatalf("runCrap returned error: %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	// The session initialized through the invocation side's analyzer
+	// command and produced the fake analyzer's CRAP scores — reachable
+	// only through the scratch config.
+	var report crap.Report
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("parsing JSON output: %v\nraw: %s", err, stdout.String())
+	}
+	scores := make(map[string]float64)
+	for _, s := range report.Scores {
+		scores[s.Function] = s.CRAP
+	}
+	for _, name := range []string{"add", "multiply", "divide"} {
+		if _, ok := scores[name]; !ok {
+			t.Errorf("function %q missing from scores — the fake analyzer's fixtures did not reach the report: %+v", name, scores)
+		}
+	}
+	if report.Summary.TotalFunctions != 3 {
+		t.Errorf("TotalFunctions = %d, want 3 (the fake analyzer's fixtures)", report.Summary.TotalFunctions)
+	}
+
+	// AR-FR-006: root_path equals the resolved root, never the
+	// invocation-side config dir.
+	echoed, readErr := os.ReadFile(echoLog)
+	if readErr != nil {
+		t.Fatalf("reading echoed init params: %v", readErr)
+	}
+	if !strings.Contains(string(echoed), "fake_analyzer init params:") {
+		t.Fatalf("analyzer did not echo its init params, log contains: %q", string(echoed))
+	}
+	wantRootPath := fmt.Sprintf("%q:%q", "root_path", canonicalOf(t, root))
+	if !strings.Contains(string(echoed), wantRootPath) {
+		t.Errorf("echoed initialize params must carry %s, got: %s", wantRootPath, string(echoed))
 	}
 }

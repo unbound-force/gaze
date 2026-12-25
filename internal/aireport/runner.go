@@ -21,6 +21,15 @@ type RunnerOptions struct {
 	// ModuleDir is the root of the Go module being analyzed.
 	ModuleDir string
 
+	// ConfigDir anchors discovered configuration — the .gaze.yaml the
+	// pipeline steps read for exclude lists, classification thresholds,
+	// and docscan settings — while every analysis-side seed stays
+	// ModuleDir: the scan tree, package loads, and
+	// quality.Options.ModuleDir (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
+	// Empty means ModuleDir; Run resolves it once.
+	ConfigDir string
+
 	// Adapter is the AI adapter to use for formatting.
 	// Required when Format is "text"; ignored for native formats.
 	Adapter AIAdapter
@@ -234,8 +243,16 @@ func Run(opts RunnerOptions) error {
 
 	analyzeFunc := opts.AnalyzeFunc
 	if analyzeFunc == nil {
+		// Resolve the config dir once (openspec
+		// analysis-root-config-from-invocation-dir, design D3): the
+		// empty-string sentinel means ModuleDir, keeping flag-omitted
+		// runs byte-identical to before the field existed.
+		configDir := opts.ConfigDir
+		if configDir == "" {
+			configDir = opts.ModuleDir
+		}
 		analyzeFunc = func(patterns []string, moduleDir string) (*ReportPayload, error) {
-			return runProductionPipeline(ctx, patterns, moduleDir, opts.CoverProfile, opts.TestShort, opts.Stderr, pipelineStepFuncs{}, sectionSteps(opts.Sections))
+			return runProductionPipeline(ctx, patterns, moduleDir, configDir, opts.CoverProfile, opts.TestShort, opts.Stderr, pipelineStepFuncs{}, sectionSteps(opts.Sections))
 		}
 	}
 
@@ -372,10 +389,10 @@ func errString(err error) *string {
 // (partial failures, error capture, payload assembly) without running
 // real analysis.
 type pipelineStepFuncs struct {
-	crapStep     func([]string, string, string, io.Writer, crap.ContractCoverageProvider, bool) (*crapStepResult, error)
-	qualityStep  func([]string, string, io.Writer, ...qualityPipelineDeps) (*qualityStepResult, error)
-	classifyStep func([]string, string, io.Writer, ...qualityPipelineDeps) (*classifyStepResult, error)
-	docscanStep  func(context.Context, string, io.Writer) (json.RawMessage, error)
+	crapStep     func([]string, string, string, string, io.Writer, crap.ContractCoverageProvider, bool) (*crapStepResult, error)
+	qualityStep  func([]string, string, string, io.Writer, ...qualityPipelineDeps) (*qualityStepResult, error)
+	classifyStep func([]string, string, string, io.Writer, ...qualityPipelineDeps) (*classifyStepResult, error)
+	docscanStep  func(context.Context, string, string, io.Writer) (json.RawMessage, error)
 }
 
 // runProductionPipeline runs the selected analysis steps and returns a
@@ -386,10 +403,16 @@ type pipelineStepFuncs struct {
 // coverProfile is forwarded to runCRAPStep (FR-001, FR-002). Empty string
 // means generate coverage internally (FR-003).
 //
+// configDir is the resolved config anchor (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004): the
+// steps read .gaze.yaml from it while their analysis-side seeds stay
+// moduleDir. Callers resolve the empty-string sentinel before this point
+// (Run defaults it to ModuleDir once).
+//
 // The steps parameter allows injection of fake step functions for testing.
 // Pass pipelineStepFuncs{} (zero value) for production behavior. The
 // selected parameter comes from SectionSet.Steps().
-func runProductionPipeline(ctx context.Context, patterns []string, moduleDir string, coverProfile string, testShort bool, stderr io.Writer, steps pipelineStepFuncs, selected StepSet) (*ReportPayload, error) {
+func runProductionPipeline(ctx context.Context, patterns []string, moduleDir, configDir string, coverProfile string, testShort bool, stderr io.Writer, steps pipelineStepFuncs, selected StepSet) (*ReportPayload, error) {
 	if len(patterns) == 0 {
 		return nil, fmt.Errorf("no package patterns specified")
 	}
@@ -398,16 +421,16 @@ func runProductionPipeline(ctx context.Context, patterns []string, moduleDir str
 	payload := &ReportPayload{}
 
 	if selected.CRAP {
-		runCRAPInto(payload, patterns, moduleDir, coverProfile, testShort, stderr, steps)
+		runCRAPInto(payload, patterns, moduleDir, configDir, coverProfile, testShort, stderr, steps)
 	}
 	if selected.Quality {
-		runQualityInto(payload, patterns, moduleDir, stderr, steps)
+		runQualityInto(payload, patterns, moduleDir, configDir, stderr, steps)
 	}
 	if selected.Classify {
-		runClassifyInto(payload, patterns, moduleDir, stderr, steps)
+		runClassifyInto(payload, patterns, moduleDir, configDir, stderr, steps)
 	}
 	if selected.Docscan {
-		runDocscanInto(payload, ctx, moduleDir, stderr, steps)
+		runDocscanInto(payload, ctx, moduleDir, configDir, stderr, steps)
 	}
 
 	return payload, nil
@@ -429,8 +452,8 @@ func withDefaultSteps(steps pipelineStepFuncs) pipelineStepFuncs {
 		// language-aware docscan path is reached directly from the CLI
 		// external-analyzer report path (runExternalReportCRAP), so here
 		// the step always runs with a nil session (heuristic-only).
-		steps.docscanStep = func(ctx context.Context, moduleDir string, stderr io.Writer) (json.RawMessage, error) {
-			return RunDocscanStep(ctx, moduleDir, nil, stderr)
+		steps.docscanStep = func(ctx context.Context, moduleDir, configDir string, stderr io.Writer) (json.RawMessage, error) {
+			return RunDocscanStep(ctx, moduleDir, configDir, nil, stderr)
 		}
 	}
 
@@ -438,14 +461,21 @@ func withDefaultSteps(steps pipelineStepFuncs) pipelineStepFuncs {
 }
 
 // runCRAPInto runs the CRAP step and records its results on payload.
-func runCRAPInto(payload *ReportPayload, patterns []string, moduleDir, coverProfile string, testShort bool, stderr io.Writer, steps pipelineStepFuncs) {
+func runCRAPInto(payload *ReportPayload, patterns []string, moduleDir, configDir, coverProfile string, testShort bool, stderr io.Writer, steps pipelineStepFuncs) {
 	// Build the contract coverage provider for GazeCRAP scoring (spec 022).
 	// GoContractCoverageProvider wraps the quality pipeline per-package to
 	// build a lookup closure. Best-effort: returns nil if all packages fail.
 	ccProvider := goprovider.NewContractCoverageProvider(stderr)
+	// Discovered configuration anchors on the config dir (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004):
+	// the provider's quality pipeline reads .gaze.yaml there — an
+	// invocation-side config dir never consulted the analysis root's —
+	// while PrebuildContractCoverage below keeps moduleDir as the
+	// analysis root, so every package load stays root-anchored.
+	ccProvider.ConfigDir = configDir
 
 	_, _ = fmt.Fprintln(stderr, "Analyzing packages... (CRAP)")
-	crapRes, err := steps.crapStep(patterns, moduleDir, coverProfile, stderr, ccProvider, testShort)
+	crapRes, err := steps.crapStep(patterns, moduleDir, configDir, coverProfile, stderr, ccProvider, testShort)
 	if err != nil {
 		payload.Errors.CRAP = errString(err)
 		return
@@ -471,9 +501,9 @@ func runCRAPInto(payload *ReportPayload, patterns []string, moduleDir, coverProf
 }
 
 // runQualityInto runs the quality step and records its results on payload.
-func runQualityInto(payload *ReportPayload, patterns []string, moduleDir string, stderr io.Writer, steps pipelineStepFuncs) {
+func runQualityInto(payload *ReportPayload, patterns []string, moduleDir, configDir string, stderr io.Writer, steps pipelineStepFuncs) {
 	_, _ = fmt.Fprintln(stderr, "Analyzing packages... (Quality)")
-	qualRes, err := steps.qualityStep(patterns, moduleDir, stderr)
+	qualRes, err := steps.qualityStep(patterns, moduleDir, configDir, stderr)
 	if err != nil {
 		payload.Errors.Quality = errString(err)
 		return
@@ -506,9 +536,9 @@ func runQualityInto(payload *ReportPayload, patterns []string, moduleDir string,
 }
 
 // runClassifyInto runs the classification step and records its results.
-func runClassifyInto(payload *ReportPayload, patterns []string, moduleDir string, stderr io.Writer, steps pipelineStepFuncs) {
+func runClassifyInto(payload *ReportPayload, patterns []string, moduleDir, configDir string, stderr io.Writer, steps pipelineStepFuncs) {
 	_, _ = fmt.Fprintln(stderr, "Analyzing packages... (Classification)")
-	classifyRes, err := steps.classifyStep(patterns, moduleDir, stderr)
+	classifyRes, err := steps.classifyStep(patterns, moduleDir, configDir, stderr)
 	if err != nil {
 		payload.Errors.Classify = errString(err)
 		return
@@ -521,9 +551,9 @@ func runClassifyInto(payload *ReportPayload, patterns []string, moduleDir string
 }
 
 // runDocscanInto runs the documentation scan step and records its result.
-func runDocscanInto(payload *ReportPayload, ctx context.Context, moduleDir string, stderr io.Writer, steps pipelineStepFuncs) {
+func runDocscanInto(payload *ReportPayload, ctx context.Context, moduleDir, configDir string, stderr io.Writer, steps pipelineStepFuncs) {
 	_, _ = fmt.Fprintln(stderr, "Scanning documentation...")
-	docscanJSON, err := steps.docscanStep(ctx, moduleDir, stderr)
+	docscanJSON, err := steps.docscanStep(ctx, moduleDir, configDir, stderr)
 	if err != nil {
 		payload.Errors.Docscan = errString(err)
 		return

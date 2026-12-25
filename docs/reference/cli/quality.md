@@ -31,7 +31,7 @@ At least one package argument is required. Wildcard patterns like `./...` are ex
 | `--verbose` | `-v` | `bool` | `false` | Show detailed assertion and mapping information |
 | `--include-unexported` | | `bool` | `false` | Include unexported functions (auto-enabled for `package main`) |
 | `--config` | | `string` | `""` (search CWD) | Path to `.gaze.yaml` config file |
-| `--analysis-root` | | `string` | `""` (CWD) | Analyze this directory as if Gaze was started there: discovery — module root, packages, tests, `.gaze.yaml`, the external analyzer session root — follows it, while an explicitly passed `--config` path and outputs still resolve from the invocation directory. See [Analysis root](#analysis-root). |
+| `--analysis-root` | | `string` | `""` (CWD) | Analyze this directory as if Gaze was started there: discovery — module root, packages, tests, the external analyzer session root — follows it, while `.gaze.yaml`, an explicitly passed `--config` path, and outputs still resolve from the invocation directory. See [Analysis root](#analysis-root). |
 | `--contractual-threshold` | | `int` | `-1` (from config or 80) | Override contractual confidence threshold |
 | `--incidental-threshold` | | `int` | `-1` (from config or 50) | Override incidental confidence threshold |
 | `--min-contract-coverage` | | `int` | `0` (no limit) | CI gate: fail if any test's contract coverage is below this percentage |
@@ -49,7 +49,7 @@ The following flags interact with `.gaze.yaml`:
 
 | Flag | Config Key | Behavior |
 |------|-----------|----------|
-| `--config` | — | Specifies the config file path. If omitted, Gaze searches for `.gaze.yaml` starting at the analysis root (the current working directory when `--analysis-root` is not set). |
+| `--config` | — | Specifies the config file path. If omitted, Gaze searches for `.gaze.yaml` starting from the invocation directory — the current working directory, narrowed to its enclosing module root. `--analysis-root` does not move this search. |
 | `--contractual-threshold` | `classification.thresholds.contractual` | Overrides the config value when set. Valid range: 1–99. |
 | `--incidental-threshold` | `classification.thresholds.incidental` | Overrides the config value when set. Valid range: 1–99. |
 
@@ -59,9 +59,9 @@ See [Configuration Reference](../configuration.md) for all `.gaze.yaml` options.
 
 ## Analysis root
 
-`--analysis-root <dir>` makes the run behave as if Gaze had been started in `<dir>`: everything the run *discovers* — the module root, package patterns, test files, `.gaze.yaml`, and the external analyzer's session root — anchors to the resolved directory, and report paths render relative to it. In effect, `gaze quality --analysis-root X ./...` behaves like `(cd X && gaze quality ./...)`, with one exception below.
+`--analysis-root <dir>` makes the run behave as if Gaze had been started in `<dir>`: everything the run *discovers* — the module root, package patterns, test files, and the external analyzer's session root — anchors to the resolved directory, and report paths render relative to it. In effect, `gaze quality --analysis-root X ./...` behaves like `(cd X && gaze quality ./...)`, with the exceptions below.
 
-The exception is explicitly passed file-path flags: `--config` still resolves from the directory Gaze was invoked in. The `.gaze.yaml` *search* moves with the root — when `--config` is omitted, the search starts at the analysis root, so the analyzed tree's own config applies. The same split applies to [`gaze report`](report.md#analysis-root) and [`gaze crap`](crap.md#analysis-root).
+The exceptions resolve from the directory Gaze was invoked in: discovered configuration (`.gaze.yaml` — its search never moves to the root, so the analyzed tree's own config does not silently apply) and an explicitly passed `--config` path. The same split applies to [`gaze report`](report.md#analysis-root) and [`gaze crap`](crap.md#analysis-root).
 
 The motivating use case is review automation: a pull request head materialized as a detached worktree under `.uf/review-head/<id>` can be assessed in place, without a `cd` that would disturb the surrounding pipeline. Omitting the flag keeps working-directory behavior exactly as before.
 

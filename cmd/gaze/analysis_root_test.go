@@ -30,6 +30,11 @@ import (
 // omitted-vs-explicitly-empty distinction arrives as the explicitlySet
 // boolean the command layer derives from
 // cmd.Flags().Changed("analysis-root").
+// The invocation-config-dir helper of
+// openspec/changes/analysis-root-config-from-invocation-dir (design D2,
+// AR-FR-004, task 1.1) also lives here: it anchors discovered
+// configuration on the invocation directory when --analysis-root
+// redirects the analysis.
 
 // TestTruncateForDiagnostic_RuneCap pins the AR-FR-001 diagnostic rendering:
 // values at or under maxAnalysisRootRunes pass through unchanged, and longer
@@ -372,6 +377,168 @@ func TestResolveAnalysisRoot_EvalSymlinksFallback(t *testing.T) {
 		}
 		if root != wantAbs {
 			t.Errorf("root = %q, want the fallback absolute path %q", root, wantAbs)
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// invocation-config-dir helper tests (task 1.1, design D2, AR-FR-004)
+// ---------------------------------------------------------------------------
+
+// newInvocationConfigFixture builds the three directories the
+// invocation-config-dir derivations run against: a Go module root (go.mod
+// present), a nested subdirectory inside it (an invocation directory that
+// must walk up), and a scratch directory outside any module (the graceful
+// fallback).
+func newInvocationConfigFixture(t *testing.T) (root, sub, scratch string) {
+	t.Helper()
+	root = t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"),
+		[]byte("module example.com/invocation\ngo 1.25\n"), 0o600); err != nil {
+		t.Fatalf("writing fixture go.mod: %v", err)
+	}
+	sub = filepath.Join(root, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatalf("creating fixture subdirectory: %v", err)
+	}
+	scratch = t.TempDir()
+	return root, sub, scratch
+}
+
+// TestInvocationConfigDir_Derivations pins the three derivations of design
+// D2 (AR-FR-004): the Go-native path narrows an invocation directory inside
+// a module to the module root and degrades to the raw invocation directory
+// outside any module (defaults apply — the analysis of the root must not
+// fail merely because the reviewer's working directory is a scratch
+// directory), while the external path returns the raw invocation directory
+// verbatim — sub sits inside the module, so any narrowing would return the
+// module root and fail the want. An empty invocation dir — the quality and
+// report paths hold no pre-root seed — derives from the working directory,
+// so the chdir cases exercise the live os.Getwd of the production wrapper;
+// the derived want is expressed from the live cwd so symlinked temp roots
+// (macOS) compare exactly.
+func TestInvocationConfigDir_Derivations(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T) (invocationDir string, external bool, want string)
+	}{
+		{
+			name: "native path narrows to the enclosing module root",
+			run: func(t *testing.T) (string, bool, string) {
+				root, sub, _ := newInvocationConfigFixture(t)
+				return sub, false, root
+			},
+		},
+		{
+			name: "native path degrades to the raw invocation dir outside any module",
+			run: func(t *testing.T) (string, bool, string) {
+				_, _, scratch := newInvocationConfigFixture(t)
+				return scratch, false, scratch
+			},
+		},
+		{
+			name: "external path returns the raw invocation dir without narrowing",
+			run: func(t *testing.T) (string, bool, string) {
+				_, sub, _ := newInvocationConfigFixture(t)
+				return sub, true, sub
+			},
+		},
+		{
+			name: "empty invocation dir derives from the working directory",
+			run: func(t *testing.T) (string, bool, string) {
+				_, sub, _ := newInvocationConfigFixture(t)
+				t.Chdir(sub)
+				cwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("getting working directory: %v", err)
+				}
+				// The walk-up from the live cwd stops at the
+				// fixture root, sub's immediate parent.
+				return "", false, filepath.Dir(cwd)
+			},
+		},
+		{
+			name: "empty invocation dir external returns the raw working directory",
+			run: func(t *testing.T) (string, bool, string) {
+				_, sub, _ := newInvocationConfigFixture(t)
+				t.Chdir(sub)
+				cwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("getting working directory: %v", err)
+				}
+				// The live cwd is sub itself: a narrowing bug
+				// would return the module root instead.
+				return "", true, cwd
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			invocationDir, external, want := tt.run(t)
+			got, err := invocationConfigDir(invocationDir, external)
+			if err != nil {
+				t.Fatalf("invocationConfigDir returned error: %v", err)
+			}
+			if got != want {
+				t.Errorf("invocationConfigDir(%q, %t) = %q, want %q", invocationDir, external, got, want)
+			}
+		})
+	}
+}
+
+// TestInvocationConfigDir_GetwdFailureFailsRun pins the AR-FR-001-style
+// pre-flight failure (design D2): a getwd failure on the empty-seed paths
+// fails the run with the wrapped error before any analysis starts, while a
+// provided invocation dir short-circuits before getwd is ever consulted —
+// the erroring getwd would otherwise fail the run. The scratch dir keeps
+// the native walk-up from finding this module's go.mod, so the graceful
+// fallback returns the seed verbatim.
+func TestInvocationConfigDir_GetwdFailureFailsRun(t *testing.T) {
+	injected := errors.New("injected getwd failure")
+
+	t.Run("empty invocation dir fails with the wrapped getwd error", func(t *testing.T) {
+		_, err := invocationConfigDirWith("", false, func() (string, error) {
+			return "", injected
+		})
+		if !errors.Is(err, injected) {
+			t.Fatalf("expected the error to wrap the injected getwd failure, got %v", err)
+		}
+		if want := "getting working directory: injected getwd failure"; err.Error() != want {
+			t.Errorf("error text = %q, want %q", err.Error(), want)
+		}
+	})
+
+	t.Run("empty invocation dir fails on the external path too", func(t *testing.T) {
+		if _, err := invocationConfigDirWith("", true, func() (string, error) {
+			return "", injected
+		}); !errors.Is(err, injected) {
+			t.Fatalf("expected the error to wrap the injected getwd failure, got %v", err)
+		}
+	})
+
+	t.Run("provided invocation dir never consults getwd", func(t *testing.T) {
+		scratch := t.TempDir()
+		dir, err := invocationConfigDirWith(scratch, false, func() (string, error) {
+			return "", injected
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if dir != scratch {
+			t.Errorf("dir = %q, want the scratch invocation dir %q", dir, scratch)
+		}
+	})
+
+	t.Run("provided invocation dir external never consults getwd", func(t *testing.T) {
+		scratch := t.TempDir()
+		dir, err := invocationConfigDirWith(scratch, true, func() (string, error) {
+			return "", injected
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if dir != scratch {
+			t.Errorf("dir = %q, want the raw invocation dir %q", dir, scratch)
 		}
 	})
 }

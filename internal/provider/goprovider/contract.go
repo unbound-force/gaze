@@ -52,6 +52,19 @@ type GoContractCoverageProvider struct {
 	// False when any package stayed healthy, none degraded, or
 	// package resolution failed (attempted count unknown).
 	SSAAllDegraded bool
+
+	// ConfigDir anchors discovered configuration while rootDir stays
+	// the analysis anchor: Build's rootDir parameter and every package
+	// load it feeds resolve in the analysis module, while the .gaze.yaml
+	// the quality pipeline loads — the classification thresholds
+	// classify.Options reads — comes from ConfigDir, the
+	// invocation-side config dir when --analysis-root is set (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
+	// The zero value preserves the rootDir behavior — config is read
+	// from rootDir, byte-identical to before the split existed — so
+	// callers that have not migrated and the
+	// crap.ContractCoverageProvider interface are untouched.
+	ConfigDir string
 }
 
 // Ensure GoContractCoverageProvider satisfies
@@ -88,6 +101,11 @@ func NewContractCoverageProvider(
 // SSAAllDegraded: the interface signature cannot carry them, so
 // those fields are the handoff for the crap.Options
 // SSADegradedDetails / SSAAllDegraded paths (spec 041, R4/T025).
+//
+// Discovered configuration (.gaze.yaml) is read from ConfigDir when
+// set — the zero value falls back to rootDir — while every
+// analysis-side seed stays rootDir (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
 func (p *GoContractCoverageProvider) Build(
 	patterns []string,
 	rootDir string,
@@ -98,7 +116,7 @@ func (p *GoContractCoverageProvider) Build(
 	}
 
 	ccFunc, degradedPkgs, degradedDetails, allDegraded := BuildContractCoverageFunc(
-		patterns, rootDir, stderr, p.AIMapperFunc,
+		patterns, rootDir, p.ConfigDir, stderr, p.AIMapperFunc,
 	)
 
 	p.SSADegradedDetails = degradedDetails
@@ -142,21 +160,33 @@ type buildContractCoverageFuncDeps struct {
 // The optional aiMapperFn parameter enables AI-assisted assertion
 // mapping when non-nil. It is propagated to each per-package
 // quality.Assess call via analyzePackageCoverage.
+//
+// configDir anchors the .gaze.yaml read: an empty value keeps it on
+// moduleDir, byte-identical to before the split existed. The
+// invocation-side split — config from the invocation directory,
+// analysis from the module — threads through
+// GoContractCoverageProvider.ConfigDir (openspec
+// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
 func BuildContractCoverageFunc(
 	patterns []string,
-	moduleDir string,
+	moduleDir, configDir string,
 	stderr io.Writer,
 	aiMapperFn ...quality.AIMapperFunc,
 ) (func(pkg, function string) (crap.ContractCoverageInfo, bool), []string, []taxonomy.SSADegradedPackage, bool) {
-	return buildContractCoverageFuncImpl(patterns, moduleDir, stderr, buildContractCoverageFuncDeps{}, aiMapperFn...)
+	return buildContractCoverageFuncImpl(patterns, moduleDir, configDir, stderr, buildContractCoverageFuncDeps{}, aiMapperFn...)
 }
 
 // buildContractCoverageFuncImpl is the injectable implementation of
 // BuildContractCoverageFunc. When deps fields are nil, production
 // implementations are used.
+//
+// configDir anchors the .gaze.yaml read; the empty-string sentinel
+// keeps the zero value on moduleDir. Every analysis-side seed —
+// package resolution, the effects set, the coverage map — stays
+// anchored on moduleDir.
 func buildContractCoverageFuncImpl(
 	patterns []string,
-	moduleDir string,
+	moduleDir, configDir string,
 	stderr io.Writer,
 	deps buildContractCoverageFuncDeps,
 	aiMapperFn ...quality.AIMapperFunc,
@@ -188,8 +218,21 @@ func buildContractCoverageFuncImpl(
 		return nil, nil, nil, false
 	}
 
-	// Load config once for all packages.
-	gazeConfig := loadCfg(moduleDir, stderr)
+	// Load config once for all packages. The .gaze.yaml read anchors on
+	// configDir — the invocation-side config dir when --analysis-root is
+	// set, so discovered configuration (the classification thresholds)
+	// comes from the invocation side and a .gaze.yaml at the analysis
+	// root is never consulted (openspec
+	// analysis-root-config-from-invocation-dir, design D3, AR-FR-004).
+	// The empty-string sentinel keeps the zero value on moduleDir,
+	// byte-identical to before the split existed; every analysis-side
+	// seed below — package resolution, the effects set, the coverage
+	// map — stays anchored on moduleDir.
+	configReadDir := configDir
+	if configReadDir == "" {
+		configReadDir = moduleDir
+	}
+	gazeConfig := loadCfg(configReadDir, stderr)
 
 	// Build effects set: functions with >0 detected side effects,
 	// regardless of whether they have test coverage. Used to
