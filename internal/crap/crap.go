@@ -258,8 +258,41 @@ type ComparisonSummary struct {
 	Epsilon                      float64 `json:"epsilon"`
 	NewFunctionThreshold         float64 `json:"new_function_threshold"`
 	NewFunctionGazeCRAPThreshold float64 `json:"new_function_gaze_crap_threshold"`
-	Passed                       bool    `json:"passed"`
+
+	// RegressionScope records which regressions fail the comparison.
+	// Empty (omitted from JSON) means RegressionScopeAll, the
+	// pre-existing behavior where every regression fails.
+	RegressionScope RegressionScope `json:"regression_scope,omitempty"`
+
+	// RegressionViolations counts the regressions that fail the
+	// comparison under RegressionScopeOverThreshold: a function that got
+	// worse on a metric whose current score exceeds that metric's
+	// threshold. Nil (omitted from JSON) under RegressionScopeAll,
+	// where every one of Regressions fails.
+	RegressionViolations *int `json:"regression_violations,omitempty"`
+
+	Passed bool `json:"passed"`
 }
+
+// RegressionScope selects which regressions fail a baseline
+// comparison.
+type RegressionScope string
+
+const (
+	// RegressionScopeAll fails the comparison on every regression,
+	// whatever its score. It is the default (and the zero value's
+	// meaning).
+	RegressionScopeAll RegressionScope = "all"
+
+	// RegressionScopeOverThreshold fails the comparison only on a
+	// regression whose worsened metric ends above its threshold (the
+	// comparison's new-function CRAP and GazeCRAP thresholds). A
+	// function that got worse but stays at or below the threshold, or
+	// one already over the threshold that did not get worse, passes.
+	// This is the PR gate's rule: judge what the change made risky, not
+	// every score that moved.
+	RegressionScopeOverThreshold RegressionScope = "over-threshold"
+)
 
 // ComparisonResult is the envelope for a baseline-vs-current
 // comparison. It wraps the current Report (for the normal output

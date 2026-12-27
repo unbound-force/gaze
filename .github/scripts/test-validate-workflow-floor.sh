@@ -5,9 +5,10 @@
 # Two layers:
 #   1. Repository-state invariants — this repository itself must stay
 #      governed by the floor validation. The expected floor set —
-#      minWorkflowTag and minAnalyzerWorkflowTag, each declared exactly
-#      once, canonical, and pinned to v2.3.0 / v2.7.0 — and the reusable
-#      workflow's analyzer inputs are asserted directly, so a floor
+#      minWorkflowTag, minAnalyzerWorkflowTag, and minGateWorkflowTag, each
+#      declared exactly once, canonical, and pinned to v2.3.0 / v2.7.0 /
+#      v2.11.0 — the reusable workflow's analyzer inputs, and the reusable
+#      gate workflow are asserted directly, so a floor
 #      constant added, removed, renamed, or relocated (or the workflow
 #      losing its analyzer inputs) fails here instead of letting the
 #      validator silently skip releases.
@@ -38,7 +39,9 @@ analyzer_input_pattern='^[[:space:]]*analyzer:'
 
 expected_go_floor="v2.3.0"
 expected_analyzer_floor="v2.7.0"
-expected_floor_count=2
+expected_gate_floor="v2.11.0"
+expected_floor_count=3
+gate_workflow_file=".github/workflows/reusable_gaze_gate.yml"
 floor_pattern='^[[:space:]]*const (min[A-Za-z]*Tag) = "([^"]*)"'
 
 # floor_declaration_count <name> prints how many discovered declarations
@@ -80,12 +83,12 @@ while IFS= read -r floor_line || [[ -n "$floor_line" ]]; do
 done <"$repository_root/internal/scaffold/scaffold.go"
 
 if [[ ${#floor_names[@]} -ne "$expected_floor_count" ]]; then
-  printf 'expected exactly %d workflow-floor declarations in internal/scaffold/scaffold.go (minWorkflowTag, minAnalyzerWorkflowTag); found %d\n' \
+  printf 'expected exactly %d workflow-floor declarations in internal/scaffold/scaffold.go (minWorkflowTag, minAnalyzerWorkflowTag, minGateWorkflowTag); found %d\n' \
     "$expected_floor_count" "${#floor_names[@]}" >&2
   exit 1
 fi
 
-for expected_name in minWorkflowTag minAnalyzerWorkflowTag; do
+for expected_name in minWorkflowTag minAnalyzerWorkflowTag minGateWorkflowTag; do
   count="$(floor_declaration_count "$expected_name")"
   if [[ "$count" -ne 1 ]]; then
     printf 'expected exactly one %s declaration in internal/scaffold/scaffold.go, found %s\n' \
@@ -109,6 +112,16 @@ fi
 if [[ "$repo_go_floor" != "$expected_go_floor" ]]; then
   printf 'minWorkflowTag is pinned to %s; expected %s (the first release tag containing %s)\n' \
     "$repo_go_floor" "$expected_go_floor" "$workflow_file" >&2
+  exit 1
+fi
+repo_gate_floor="$(floor_value minGateWorkflowTag)"
+if [[ "$repo_gate_floor" != "$expected_gate_floor" ]]; then
+  printf 'minGateWorkflowTag is pinned to %s; expected %s (the first release tag containing %s)\n' \
+    "$repo_gate_floor" "$expected_gate_floor" "$gate_workflow_file" >&2
+  exit 1
+fi
+if [[ ! -f "$repository_root/$gate_workflow_file" ]]; then
+  printf 'repository is missing %s, which minGateWorkflowTag points at\n' "$gate_workflow_file" >&2
   exit 1
 fi
 if [[ "$repo_analyzer_floor" != "$expected_analyzer_floor" ]]; then
@@ -340,4 +353,53 @@ write_workflow_with_analyzer_inputs
 commit_repo
 run_case malformed-analyzer-floor v2.4.0 "$repo" 2
 
-printf 'workflow-floor and repository-state validation passed: 22 cases\n'
+# Gate-floor cases: minGateWorkflowTag's proof is the reusable gate
+# workflow, in the tree and at the floor tag.
+
+write_gate_workflow() {
+  mkdir -p "$repo/.github/workflows"
+  printf 'name: Reusable Gaze Gate\n' >"$repo/$gate_workflow_file"
+}
+
+# Triple-floor repo: the gate floor tag ships the gate workflow.
+init_repo triple-floor
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.7.0"
+const minGateWorkflowTag = "v2.11.0"'
+write_workflow_with_analyzer_inputs
+commit_repo
+git -C "$repo" tag v2.3.0
+git -C "$repo" tag v2.7.0
+write_gate_workflow
+commit_repo
+git -C "$repo" tag v2.11.0
+triple_floor_repo="$repo"
+
+run_case below-gate-floor v2.10.1 "$triple_floor_repo" 1
+run_case gate-at-floor v2.11.0 "$triple_floor_repo" 0
+run_case above-all-floors v2.12.0 "$triple_floor_repo" 0
+
+# Above the gate floor, but the gate floor tag predates the gate workflow.
+init_repo gate-tag-without-gate-workflow
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minAnalyzerWorkflowTag = "v2.7.0"
+const minGateWorkflowTag = "v2.11.0"'
+write_workflow_with_analyzer_inputs
+commit_repo
+git -C "$repo" tag v2.3.0
+git -C "$repo" tag v2.7.0
+git -C "$repo" tag v2.11.0
+write_gate_workflow
+commit_repo
+run_case gate-floor-tag-without-gate-workflow v2.12.0 "$repo" 1
+
+# Tree bearing the gate floor without the gate workflow: repository-state
+# failure even at the floor.
+init_repo tree-without-gate-workflow
+write_scaffold 'const minWorkflowTag = "v2.3.0"
+const minGateWorkflowTag = "v2.11.0"'
+write_workflow
+commit_repo
+run_case tree-without-gate-workflow v2.11.0 "$repo" 2
+
+printf 'workflow-floor and repository-state validation passed: 27 cases\n'

@@ -256,6 +256,15 @@ const minWorkflowTag = "v2.3.0"
 // analyzer-input addition may raise it.
 const minAnalyzerWorkflowTag = "v2.7.0"
 
+// minGateWorkflowTag is the minimum gaze release tag whose tree ships
+// the reusable PR gate workflow (.github/workflows/reusable_gaze_gate.yml)
+// and the `gaze crap --baseline-regressions` flag it runs. Unlike the
+// AI-report floors it does not fail CI scaffolding: a pin below it
+// still scaffolds the AI-report workflow and skips only the gate
+// workflow, with a note (see appendCIWorkflowResult), so existing
+// --gaze-version pins keep working. Like every floor it is immutable.
+const minGateWorkflowTag = "v2.11.0"
+
 // minWorkflowTagForVariant returns the floor the given CI variant's
 // version pin is validated against: minAnalyzerWorkflowTag for
 // ciVariantNode and ciVariantPython, whose templates pass
@@ -711,6 +720,22 @@ const ciWorkflowNodeBunTemplatePath = "assets/ci/gaze-ai-report-node-bun.yml"
 const ciWorkflowNodeTestTemplatePath = "assets/ci/gaze-ai-report-node-test.yml"
 const ciWorkflowPythonTemplatePath = "assets/ci/gaze-ai-report-python.yml"
 
+// gateWorkflowPath is the generated PR gate workflow's location relative
+// to the target directory, written next to the AI-report workflow. Like
+// that workflow it is user-owned: skipped when present, regenerated
+// only with --force.
+const gateWorkflowPath = ".github/workflows/gaze-gate.yml"
+
+// Gate workflow templates, one per CI variant and Node runner, matching
+// the AI-report templates' test commands.
+const (
+	gateWorkflowTemplatePath         = "assets/ci/gaze-gate.yml"
+	gateWorkflowNodeTemplatePath     = "assets/ci/gaze-gate-node.yml"
+	gateWorkflowNodeBunTemplatePath  = "assets/ci/gaze-gate-node-bun.yml"
+	gateWorkflowNodeTestTemplatePath = "assets/ci/gaze-gate-node-test.yml"
+	gateWorkflowPythonTemplatePath   = "assets/ci/gaze-gate-python.yml"
+)
+
 // CI workflow template placeholders (design D9), substituted by
 // renderCIWorkflowTemplateForVariant.
 const (
@@ -791,11 +816,58 @@ func ciTemplatePathForNodeRunner(runner nodeRunner) string {
 // Outcomes reuse writeNewFile's created/overwritten actions plus the
 // skipped case, reported by Run through the existing Result fields.
 func writeCIWorkflow(opts Options, ci ciContext) (string, error) {
-	outPath := filepath.Join(opts.TargetDir, filepath.FromSlash(ciWorkflowPath))
+	templatePath := ciTemplatePathForVariant(ci.variant)
+	if ci.variant == ciVariantNode {
+		templatePath = ciTemplatePathForNodeRunner(ci.nodeRunner)
+	}
+	return writeUserOwnedWorkflow(opts, ci, ciWorkflowPath, templatePath)
+}
+
+// gateTemplatePath returns the embedded gate workflow template for the
+// CI variant (and, for Node, the test runner), so the gate's test job
+// runs the same command as the AI-report workflow's.
+func gateTemplatePath(ci ciContext) string {
+	switch ci.variant {
+	case ciVariantPython:
+		return gateWorkflowPythonTemplatePath
+	case ciVariantNode:
+		switch ci.nodeRunner {
+		case nodeRunnerBun:
+			return gateWorkflowNodeBunTemplatePath
+		case nodeRunnerNodeTest:
+			return gateWorkflowNodeTestTemplatePath
+		default:
+			return gateWorkflowNodeTemplatePath
+		}
+	default:
+		return gateWorkflowTemplatePath
+	}
+}
+
+// gateSupported reports whether the resolved gaze pin ships the PR gate
+// workflow (minGateWorkflowTag). The pin has already passed
+// resolveGazeVersion's validation, so a plain semver comparison is
+// enough.
+func gateSupported(gazeVersion string) bool {
+	return semver.Compare(gazeVersion, minGateWorkflowTag) >= 0
+}
+
+// writeGateWorkflow generates the PR gate caller workflow at
+// .github/workflows/gaze-gate.yml, next to the AI-report workflow and
+// under the same user-owned rules.
+func writeGateWorkflow(opts Options, ci ciContext) (string, error) {
+	return writeUserOwnedWorkflow(opts, ci, gateWorkflowPath, gateTemplatePath(ci))
+}
+
+// writeUserOwnedWorkflow renders the embedded template at templatePath
+// into relPath under the target directory. The file is user-owned:
+// an existing file is skipped unless --force regenerates it.
+func writeUserOwnedWorkflow(opts Options, ci ciContext, relPath, templatePath string) (string, error) {
+	outPath := filepath.Join(opts.TargetDir, filepath.FromSlash(relPath))
 
 	_, statErr := os.Stat(outPath)
 	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-		return "", fmt.Errorf("checking %s: %w", ciWorkflowPath, statErr)
+		return "", fmt.Errorf("checking %s: %w", relPath, statErr)
 	}
 	exists := statErr == nil
 
@@ -806,17 +878,13 @@ func writeCIWorkflow(opts Options, ci ciContext) (string, error) {
 		return "skipped", nil
 	}
 
-	templatePath := ciTemplatePathForVariant(ci.variant)
-	if ci.variant == ciVariantNode {
-		templatePath = ciTemplatePathForNodeRunner(ci.nodeRunner)
-	}
 	template, err := assets.ReadFile(templatePath)
 	if err != nil {
 		return "", fmt.Errorf("reading embedded CI workflow template: %w", err)
 	}
 	content := renderCIWorkflowTemplateForVariant(template, ci)
 
-	return writeNewFile(outPath, content, exists, ciWorkflowPath)
+	return writeNewFile(outPath, content, exists, relPath)
 }
 
 // handleToolOwnedFile compares the existing file at outPath with the
@@ -914,12 +982,14 @@ func appendActionResult(result *Result, relPath, action string) {
 }
 
 // appendCIWorkflowResult generates the AI-report caller workflow
-// (design D7) when CI scaffolding was requested and not skipped for a
-// missing go.mod (design D6), recording the outcome on the scaffold
-// result. The write runs after the .opencode/ walk so the core
-// scaffolding completes even when the CI write fails. The workflow is
-// user-owned and reported through the standard result fields, so
-// printSummary needs no new plumbing.
+// (design D7) and, next to it, the PR gate caller workflow when CI
+// scaffolding was requested and not skipped for a missing go.mod
+// (design D6), recording each outcome on the scaffold result. The
+// writes run after the .opencode/ walk so the core scaffolding
+// completes even when a CI write fails. Both workflows are user-owned
+// and reported through the standard result fields, so printSummary
+// needs no new plumbing. A gaze pin below minGateWorkflowTag skips only
+// the gate, with a note naming the floor.
 func appendCIWorkflowResult(result *Result, opts Options, ci ciContext) error {
 	if !opts.CI || ci.skipped {
 		return nil
@@ -928,15 +998,32 @@ func appendCIWorkflowResult(result *Result, opts Options, ci ciContext) error {
 	if err != nil {
 		return err
 	}
+	appendWorkflowAction(result, ciWorkflowPath, action)
+	if !gateSupported(ci.gazeVersion) {
+		_, _ = fmt.Fprintf(opts.Stdout,
+			"Note: not scaffolding %s: the reusable gaze PR gate workflow first ships in %s; re-run with --gaze-version %s or later to add it.\n",
+			gateWorkflowPath, minGateWorkflowTag, minGateWorkflowTag)
+		return nil
+	}
+	action, err = writeGateWorkflow(opts, ci)
+	if err != nil {
+		return err
+	}
+	appendWorkflowAction(result, gateWorkflowPath, action)
+	return nil
+}
+
+// appendWorkflowAction records a CI workflow write outcome on the
+// scaffold result under its repository-relative path.
+func appendWorkflowAction(result *Result, relPath, action string) {
 	switch action {
 	case "created":
-		result.Created = append(result.Created, ciWorkflowPath)
+		result.Created = append(result.Created, relPath)
 	case "overwritten":
-		result.Overwritten = append(result.Overwritten, ciWorkflowPath)
+		result.Overwritten = append(result.Overwritten, relPath)
 	case "skipped":
-		result.Skipped = append(result.Skipped, ciWorkflowPath)
+		result.Skipped = append(result.Skipped, relPath)
 	}
-	return nil
 }
 
 // Run scaffolds OpenCode agent, command, reference, and configuration
@@ -1215,6 +1302,18 @@ func printCINextSteps(w io.Writer, ci ciContext) {
 	_, _ = fmt.Fprintln(w, "     max-crapload, max-gaze-crapload, and min-contract-coverage values")
 	_, _ = fmt.Fprintln(w, "     from the summary metrics. Wait for my approval of the final values,")
 	_, _ = fmt.Fprintln(w, "     then uncomment the threshold inputs in the workflow.")
+	_, _ = fmt.Fprintln(w)
+	if !gateSupported(ci.gazeVersion) {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "CI next steps for %s:\n", gateWorkflowPath)
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, "1. Nothing to configure: the PR gate needs no secrets and judges only")
+	_, _ = fmt.Fprintln(w, "   what each pull request changed, against its base commit.")
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, "2. After its first pull request run, make the \"Gaze Gate / Gaze Gate\"")
+	_, _ = fmt.Fprintln(w, "   check required in branch protection, or add the gate to an aggregate")
+	_, _ = fmt.Fprintln(w, "   job. See \"Making the gate required\" in docs/guides/ci-integration.md.")
 	_, _ = fmt.Fprintln(w)
 }
 

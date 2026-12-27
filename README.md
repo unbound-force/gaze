@@ -164,6 +164,8 @@ gaze crap --max-crapload=5 --max-gaze-crapload=3 --max-cognitive-complexity=15 .
 
 `gaze init --ci` scaffolds a starter GitHub Actions workflow that runs the test suite with coverage and calls gaze's reusable AI-report workflow — see [`gaze init`](docs/reference/cli/init.md). Go, Node.js, and Python projects are supported; non-Go repositories run the report through an external analyzer (`gaze-analyzer-typescript`, `gaze-analyzer-python`).
 
+Next to it, `gaze init --ci` scaffolds a PR gate you can make a required check. The gate needs no AI and no secrets, and it compares each pull request with its base commit. It fails when the pull request adds a function over the CRAP or GazeCRAP threshold or makes an existing function worse past it. Already-bad code the pull request doesn't make worse never fails it, and the gate fails rather than passes when it cannot measure. See [PR Gate](docs/guides/ci-integration.md#pr-gate-reusable-workflow).
+
 For complete GitHub Actions workflow examples, coverage profile reuse, and threshold selection guidance, see the [CI Integration guide](docs/guides/ci-integration.md).
 
 ## Baseline Comparison
@@ -187,7 +189,7 @@ When `.gaze/baseline.json` exists, `gaze crap` auto-detects it and activates com
 
 Historical baselines saved by gaze v1.9.x and earlier record absolute file paths; these are reconciled to module-relative form automatically (same checkout) or via `--baseline-root <old-module-root>` (relocated checkout), and otherwise fail with an actionable diagnostic rather than reporting every function as new and removed. See [Baseline path compatibility](docs/reference/cli/crap.md#baseline-path-compatibility).
 
-The comparison produces a pass/fail gate: exit code 1 when any regression or new-function violation (CRAP above threshold) is detected. This gate is independent of the `--max-crapload` / `--max-gaze-crapload` threshold gates.
+The comparison produces a pass/fail gate: exit code 1 when any regression or new-function violation (CRAP above threshold) is detected. This gate is independent of the `--max-crapload` / `--max-gaze-crapload` threshold gates. With `--baseline-regressions=over-threshold`, a regression fails only when the function ends above the threshold on the metric that got worse. See [Regressions over the threshold](docs/reference/cli/crap.md#regressions-over-the-threshold).
 
 ### Overriding and Opting Out
 

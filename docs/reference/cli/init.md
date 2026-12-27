@@ -17,7 +17,7 @@ This command takes no positional arguments. It always operates on the current wo
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--force` | `bool` | `false` | Overwrite all scaffolded files — the nine `.opencode/` assets even when their content is identical, and the CI workflow when run with `--ci`. Without this flag, `.opencode/` files update automatically when their content differs; only the user-owned CI workflow needs `--force` to be regenerated. |
-| `--ci` | `bool` | `false` | Also scaffold `.github/workflows/gaze-ai-report.yml`, a starter caller for gaze's reusable AI-report workflow. Scaffolds a Go caller when `go.mod` is present, a Node caller (TypeScript analyzer) when `package.json` is present, or a Python caller when `pyproject.toml` is present; skipped with a warning when none are found. |
+| `--ci` | `bool` | `false` | Also scaffold `.github/workflows/gaze-ai-report.yml`, a starter caller for gaze's reusable AI-report workflow, and `.github/workflows/gaze-gate.yml`, a caller for the reusable PR gate (pins `>= v2.11.0`). Scaffolds a Go caller when `go.mod` is present, a Node caller (TypeScript analyzer) when `package.json` is present, or a Python caller when `pyproject.toml` is present; skipped with a warning when none are found. |
 | `--gaze-version` | `string` | `""` | Gaze release tag pinning the scaffolded CI workflow's `uses:` reference. Validated as `>= v2.3.0` for Go and `>= v2.7.0` for Node/Python (the first release whose reusable workflow defines the analyzer inputs their templates pass). Requires `--ci`. |
 
 ## Scaffolded Files
@@ -89,7 +89,17 @@ Behavior details:
 - **Go version from `go.mod`.** For Go callers, the workflow's `setup-go` version is read from the module's `go` directive and validated before substitution — never passed through verbatim. When the directive is absent, unreadable, or malformed, the workflow falls back to the reusable workflow's default (`1.27`) with a warning. Node/Python callers use fixed toolchain versions (`24` / `3.12`).
 - **Project marker required.** The caller workflow analyzes from the repository root. When no recognized marker (`go.mod`, `package.json`, `pyproject.toml`) exists at the root, CI scaffolding is skipped with a distinct, non-fatal warning and the `.opencode/` scaffolding proceeds unchanged.
 
-After a successful `--ci` run, the console prints a **CI next steps** section: the `gh secret set OPENCODE_CONFIG_CONTENT` one-liner (with a `jq -c .` minify tip — GitHub's multiline secret masking is unreliable), the second-secret pointer for masking API-key fragments echoed into logs, and a paste-able prompt for choosing initial threshold values from a baseline report.
+After a successful `--ci` run, the console prints a **CI next steps** section: the `gh secret set OPENCODE_CONFIG_CONTENT` one-liner (with a `jq -c .` minify tip — GitHub's multiline secret masking is unreliable), the second-secret pointer for masking API-key fragments echoed into logs, and a paste-able prompt for choosing initial threshold values from a baseline report. When the gate was scaffolded, a second section points to making its `Gaze Gate / Gaze Gate` check required.
+
+### PR gate workflow
+
+Next to the AI report, `--ci` also writes `.github/workflows/gaze-gate.yml`, a caller for gaze's [reusable PR gate](../../guides/ci-integration.md#pr-gate-reusable-workflow). The gate needs no secrets and judges only what each pull request changed, against its base commit. Its `test` job is a matrix over `side: [pr, base]` that runs the variant's test command, the same one the AI report's `test` job runs, at the pull request and at its base commit. It uploads `coverage-pr` and `coverage-base`. The `gaze-gate` job then calls `unbound-force/gaze/.github/workflows/reusable_gaze_gate.yml@<version>` with both artifacts (and, for Node and Python, the same analyzer inputs as the AI report).
+
+- **Runs on `pull_request` only**, since the gate needs a base commit to compare against.
+- **Cannot be silently skipped.** The `gaze-gate` job runs with `if: ${{ !cancelled() }}`, so a failed test job fails the gate on the missing coverage instead of skipping it. A skipped required check counts as passing.
+- **Whole-repository limits stay opt-in.** `max-crapload`, `max-gaze-crapload`, and `min-contract-coverage` are emitted commented out.
+- **User-owned**, like the AI report: skipped when present and regenerated only with `--force`.
+- **Version floor `v2.11.0`**, the first release that ships the reusable gate. A pin below it still scaffolds the AI report, prints a note naming the floor, and skips only the gate.
 
 ## Configuration Interaction
 
@@ -157,13 +167,14 @@ cd /path/to/your/go/project
 gaze init --ci
 ```
 
-In addition to the nine `.opencode/` files, this writes `.github/workflows/gaze-ai-report.yml` and prints the CI next-steps guidance:
+In addition to the nine `.opencode/` files, this writes `.github/workflows/gaze-ai-report.yml` and `.github/workflows/gaze-gate.yml`, then prints the CI next-steps guidance:
 
 ```text
 Gaze OpenCode integration initialized:
   created: .opencode/agents/divisor-gaze-testing.md
   ...
   created: .github/workflows/gaze-ai-report.yml
+  created: .github/workflows/gaze-gate.yml
 
 Run /gaze for quality reports and /speckit.testreview for testability analysis.
 

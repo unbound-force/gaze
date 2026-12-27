@@ -189,7 +189,7 @@ func TestCIWorkflow_CIOKAggregatesGatedJobs(t *testing.T) {
 	}
 	got := append([]string(nil), job.Needs...)
 	sort.Strings(got)
-	want := []string{"e2e", "gitleaks", "scope", "unit-and-integration"}
+	want := []string{"base-coverage", "e2e", "gaze-gate", "gitleaks", "scope", "unit-and-integration"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("ci-ok needs = %v, want exactly %v", got, want)
 	}
@@ -239,11 +239,14 @@ func TestCIWorkflow_EveryJobHasGateDecision(t *testing.T) {
 // ciOKEnv is the env the ci-ok step must read its inputs from, so the
 // run script itself carries no expressions.
 var ciOKEnv = map[string]string{
-	"SCOPE":    "${{ needs.scope.result }}",
-	"CODE":     "${{ needs.scope.outputs.code }}",
-	"UNIT":     "${{ needs.unit-and-integration.result }}",
-	"E2E":      "${{ needs.e2e.result }}",
-	"GITLEAKS": "${{ needs.gitleaks.result }}",
+	"SCOPE":         "${{ needs.scope.result }}",
+	"CODE":          "${{ needs.scope.outputs.code }}",
+	"UNIT":          "${{ needs.unit-and-integration.result }}",
+	"E2E":           "${{ needs.e2e.result }}",
+	"BASE_COVERAGE": "${{ needs.base-coverage.result }}",
+	"GATE":          "${{ needs.gaze-gate.result }}",
+	"GITLEAKS":      "${{ needs.gitleaks.result }}",
+	"EVENT":         "${{ github.event_name }}",
 }
 
 // The CI OK verdict is pinned by execution: the run script is taken
@@ -266,29 +269,36 @@ func TestCIWorkflow_CIOKTruthTable(t *testing.T) {
 		t.Fatalf("test.yml ci-ok run script must read its inputs from env, not expressions:\n%s", step.Run)
 	}
 
+	const pr, push = "pull_request", "push"
 	rows := []struct {
-		name                             string
-		scope, code, unit, e2e, gitleaks string
-		pass                             bool
+		name                                                string
+		event, scope, code, unit, e2e, base, gate, gitleaks string
+		pass                                                bool
 	}{
-		{"code PR passes", "success", "true", "success", "success", "skipped", true},
-		{"chore PR passes", "success", "false", "skipped", "skipped", "success", true},
-		{"scope failed", "failure", "", "skipped", "skipped", "skipped", false},
-		{"scope cancelled", "cancelled", "", "skipped", "skipped", "skipped", false},
-		{"unexpected code output", "success", "", "skipped", "skipped", "skipped", false},
-		{"unit failed", "success", "true", "failure", "success", "skipped", false},
-		{"e2e cancelled", "success", "true", "success", "cancelled", "skipped", false},
-		{"code job skipped on a code PR", "success", "true", "success", "skipped", "skipped", false},
-		{"gitleaks ran on a code PR", "success", "true", "success", "success", "success", false},
-		{"gitleaks failed on a chore PR", "success", "false", "skipped", "skipped", "failure", false},
-		{"code job ran on a chore PR", "success", "false", "success", "skipped", "success", false},
+		{"code PR passes", pr, "success", "true", "success", "success", "success", "success", "skipped", true},
+		{"push passes with the gate skipped", push, "success", "true", "success", "success", "skipped", "skipped", "skipped", true},
+		{"chore PR passes", pr, "success", "false", "skipped", "skipped", "skipped", "skipped", "success", true},
+		{"scope failed", pr, "failure", "", "skipped", "skipped", "skipped", "skipped", "skipped", false},
+		{"scope cancelled", pr, "cancelled", "", "skipped", "skipped", "skipped", "skipped", "skipped", false},
+		{"unexpected code output", pr, "success", "", "skipped", "skipped", "skipped", "skipped", "skipped", false},
+		{"unit failed", pr, "success", "true", "failure", "success", "success", "skipped", "skipped", false},
+		{"e2e cancelled", pr, "success", "true", "success", "cancelled", "success", "success", "skipped", false},
+		{"code job skipped on a code PR", pr, "success", "true", "success", "skipped", "success", "success", "skipped", false},
+		{"gitleaks ran on a code PR", pr, "success", "true", "success", "success", "success", "success", "success", false},
+		{"gitleaks failed on a chore PR", pr, "success", "false", "skipped", "skipped", "skipped", "skipped", "failure", false},
+		{"code job ran on a chore PR", pr, "success", "false", "success", "skipped", "skipped", "skipped", "success", false},
+		{"gate failed on a code PR", pr, "success", "true", "success", "success", "success", "failure", "skipped", false},
+		{"gate skipped on a code PR", pr, "success", "true", "success", "success", "success", "skipped", "skipped", false},
+		{"base coverage failed on a code PR", pr, "success", "true", "success", "success", "failure", "skipped", "skipped", false},
+		{"gate cancelled on a code PR", pr, "success", "true", "success", "success", "success", "cancelled", "skipped", false},
+		{"gate ran on a push", push, "success", "true", "success", "success", "skipped", "success", "skipped", false},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", step.Run)
 			cmd.Env = append(os.Environ(),
-				"SCOPE="+row.scope, "CODE="+row.code, "UNIT="+row.unit,
-				"E2E="+row.e2e, "GITLEAKS="+row.gitleaks)
+				"EVENT="+row.event, "SCOPE="+row.scope, "CODE="+row.code, "UNIT="+row.unit,
+				"E2E="+row.e2e, "BASE_COVERAGE="+row.base, "GATE="+row.gate, "GITLEAKS="+row.gitleaks)
 			var combined strings.Builder
 			cmd.Stdout = &combined
 			cmd.Stderr = &combined
@@ -300,6 +310,74 @@ func TestCIWorkflow_CIOKTruthTable(t *testing.T) {
 				t.Errorf("CI OK must fail, but it passed\noutput:\n%s", combined.String())
 			}
 		})
+	}
+}
+
+// The PR gate runs on code pull requests only: base-coverage gates on
+// scope and the pull_request event, and gaze-gate needs both coverage
+// jobs (so it skips transitively on chore PRs) plus the same event
+// check, builds gaze from source, and takes the two coverage artifacts
+// the jobs upload. base-coverage runs the unit job's exact test
+// command at the base commit, so the two profiles are comparable.
+func TestCIWorkflow_GazeGateWiring(t *testing.T) {
+	wf := loadCIWorkflow(t, "test.yml")
+	base, ok := wf.Jobs["base-coverage"]
+	if !ok {
+		t.Fatal("test.yml must contain the base-coverage job")
+	}
+	if want := "needs.scope.outputs.code == 'true' && github.event_name == 'pull_request'"; base.If != want {
+		t.Errorf("base-coverage if = %q, want %q", base.If, want)
+	}
+	var checkoutRef any
+	var baseTest, unitTest string
+	for _, step := range base.Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") {
+			checkoutRef = step.With["ref"]
+		}
+		if step.Name == "Test" {
+			baseTest = step.Run
+		}
+	}
+	for _, step := range wf.Jobs["unit-and-integration"].Steps {
+		if step.Name == "Test" {
+			unitTest = step.Run
+		}
+	}
+	if checkoutRef != "${{ github.event.pull_request.base.sha }}" {
+		t.Errorf("base-coverage checks out %v, want the pull request's base SHA", checkoutRef)
+	}
+	if baseTest == "" || baseTest != unitTest {
+		t.Errorf("base-coverage test command = %q, want the unit job's %q", baseTest, unitTest)
+	}
+
+	gate, ok := wf.Jobs["gaze-gate"]
+	if !ok {
+		t.Fatal("test.yml must contain the gaze-gate job")
+	}
+	if gate.Uses != "./.github/workflows/reusable_gaze_gate.yml" {
+		t.Errorf("gaze-gate uses %q, want the local reusable gate", gate.Uses)
+	}
+	if !ciNeedsJob(gate, "unit-and-integration") || !ciNeedsJob(gate, "base-coverage") {
+		t.Errorf("gaze-gate needs = %v, want unit-and-integration and base-coverage", gate.Needs)
+	}
+	if gate.If != "github.event_name == 'pull_request'" {
+		t.Errorf("gaze-gate if = %q, want the pull_request event check", gate.If)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "test.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withs struct {
+		Jobs map[string]struct {
+			With map[string]any `yaml:"with"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &withs); err != nil {
+		t.Fatal(err)
+	}
+	with := withs.Jobs["gaze-gate"].With
+	if with["coverage-artifact"] != "coverage-out" || with["base-coverage-artifact"] != "coverage-base" || with["build-from-source"] != true {
+		t.Errorf("gaze-gate with = %v, want coverage-out, coverage-base, and build-from-source: true", with)
 	}
 }
 

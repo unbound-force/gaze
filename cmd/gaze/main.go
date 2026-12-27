@@ -548,6 +548,13 @@ type crapParams struct {
 	stdout                 io.Writer
 	stderr                 io.Writer
 
+	// baselineRegressions is the raw --baseline-regressions value:
+	// "all" (the default; empty means the same) fails a baseline
+	// comparison on every regression, "over-threshold" only on a
+	// regression whose worsened metric ends above its threshold.
+	// runCrap validates it before any analysis runs.
+	baselineRegressions string
+
 	// analysisRootSet is true when --analysis-root was explicitly provided
 	// on the command line (via cmd.Flags().Changed). An omitted flag keeps
 	// the cwd-seeded moduleDir byte-identical to before the flag existed;
@@ -612,6 +619,11 @@ func runCrap(p crapParams) error {
 	if err := cliutil.ValidateFormat(p.format, "html"); err != nil {
 		return err
 	}
+	scope, err := crap.ParseRegressionScope(p.baselineRegressions)
+	if err != nil {
+		return fmt.Errorf("--baseline-regressions: %w", err)
+	}
+	p.baselineRegressions = string(scope)
 
 	// Resolve the analysis root (design D2, AR-FR-001/002): an explicitly
 	// set --analysis-root is validated and canonicalized pre-flight and
@@ -733,7 +745,8 @@ func runCrap(p crapParams) error {
 	// analysis-root-config-from-invocation-dir) while reconciliation
 	// stays anchored to the analysis moduleDir.
 	comparisonResult, baselineErr := resolveBaselineAndCompare(
-		p.baselinePath, p.baselineRoot, p.moduleDir, p.configDir, p.stderr, rpt)
+		p.baselinePath, p.baselineRoot, p.moduleDir, p.configDir, p.stderr, rpt,
+		crap.RegressionScope(p.baselineRegressions))
 	if baselineErr != nil {
 		return baselineErr
 	}
@@ -874,6 +887,7 @@ func runCrapWithExternalAnalyzer(p crapParams) error {
 	if configDir == "" {
 		configDir = p.moduleDir
 	}
+	p.configDir = configDir
 	session, providers, err := initExternalSession(
 		p.analyzerFlag, p.languageFlag, p.moduleDir, configDir, p.patterns, p.stderr)
 	if err != nil {
@@ -896,20 +910,42 @@ func runCrapWithExternalAnalyzer(p crapParams) error {
 	return finishExternalCrapReport(p, rpt)
 }
 
-// finishExternalCrapReport handles post-analysis output and threshold
-// checking for external analyzer CRAP results.
+// finishExternalCrapReport handles post-analysis output, baseline
+// comparison, and threshold checking for external analyzer CRAP
+// results.
+//
+// Only an explicit --baseline is compared here: the Go-native path also
+// auto-detects .gaze/baseline.json, but external-analyzer runs never
+// did, and starting to would silently turn a passing run into a
+// failing one for any project that happens to carry that file. The
+// comparison then goes through the same writers and gate ordering as
+// the Go-native path (baseline gate before thresholds, D7), so the PR
+// gate workflow judges Python and TypeScript repositories by the same
+// rule. p.configDir holds the config dir runCrapWithExternalAnalyzer
+// resolved, so the comparison settings come from the same .gaze.yaml
+// as the analyzer discovery.
 func finishExternalCrapReport(p crapParams, rpt *crap.Report) error {
 	if len(rpt.Scores) == 0 && p.thresholdSet {
 		return fmt.Errorf("no functions analyzed — cannot evaluate thresholds (check package patterns)")
 	}
 	emitExternalCrapNotes(p.stderr, rpt)
 
-	if err := writeCrapReport(p.stdout, p.format, rpt, nil); err != nil {
-		return err
+	var comparison *crap.ComparisonResult
+	if p.baselinePath != "" {
+		var err error
+		comparison, err = loadAndCompare(p.baselinePath, true, p.baselineRoot, rpt,
+			p.moduleDir, p.configDir, p.stderr, crap.RegressionScope(p.baselineRegressions))
+		if err != nil {
+			return err
+		}
 	}
 
-	printCISummary(p.stderr, rpt, p.maxCrapload, p.maxGazeCrapload, p.maxCognitiveComplexity)
-	return checkCIThresholds(rpt, p.maxCrapload, p.maxGazeCrapload, p.maxCognitiveComplexity)
+	if err := writeCrapOutputAndSummary(p.stdout, p.stderr, p.format, rpt, comparison, nil,
+		p.maxCrapload, p.maxGazeCrapload, p.maxCognitiveComplexity); err != nil {
+		return err
+	}
+	return evaluateCrapGates(rpt, comparison, p.stderr,
+		p.maxCrapload, p.maxGazeCrapload, p.maxCognitiveComplexity)
 }
 
 // initExternalSession discovers, spawns, and initializes an external
@@ -1117,6 +1153,7 @@ func loadAndCompare(
 	moduleDir string,
 	configDir string,
 	stderr io.Writer,
+	scope crap.RegressionScope,
 ) (*crap.ComparisonResult, error) {
 	baseline, err := openAndLoadBaseline(baselinePath)
 	if err != nil {
@@ -1151,6 +1188,7 @@ func loadAndCompare(
 		Epsilon:                      cfg.Baseline.Epsilon,
 		NewFunctionThreshold:         cfg.Baseline.NewFunctionThreshold,
 		NewFunctionGazeCRAPThreshold: cfg.Baseline.NewFunctionGazeCRAPThreshold,
+		RegressionScope:              scope,
 	}
 	result := crap.Compare(baseline, current, opts)
 	warnZeroMatch(result, baseline, current, stderr)
@@ -1291,12 +1329,13 @@ func resolveBaselineAndCompare(
 	baselinePath, baselineRoot, moduleDir, configDir string,
 	stderr io.Writer,
 	rpt *crap.Report,
+	scope crap.RegressionScope,
 ) (*crap.ComparisonResult, error) {
 	resolved, explicit := resolveBaselinePath(baselinePath, configDir, stderr)
 	if resolved == "" {
 		return nil, nil
 	}
-	return loadAndCompare(resolved, explicit, baselineRoot, rpt, moduleDir, configDir, stderr)
+	return loadAndCompare(resolved, explicit, baselineRoot, rpt, moduleDir, configDir, stderr, scope)
 }
 
 // writeCrapOutputAndSummary writes the CRAP report (comparison path or
@@ -1340,11 +1379,17 @@ func evaluateCrapGates(
 ) error {
 	// Baseline gate: evaluate first so comparison output is visible (D7).
 	if cr != nil && !cr.Summary.Passed {
-		_, _ = fmt.Fprintf(stderr, "baseline comparison: FAIL (%d regressions, %d new violations)\n",
-			cr.Summary.Regressions,
+		// Under the over-threshold scope only some regressions fail;
+		// name those, so the count matches what blocks the gate.
+		regressions, label := cr.Summary.Regressions, "regressions"
+		if cr.Summary.RegressionViolations != nil {
+			regressions, label = *cr.Summary.RegressionViolations, "regressions over threshold"
+		}
+		_, _ = fmt.Fprintf(stderr, "baseline comparison: FAIL (%d %s, %d new violations)\n",
+			regressions, label,
 			cr.Summary.NewViolations)
-		return fmt.Errorf("baseline comparison failed: %d regressions, %d new-function violations",
-			cr.Summary.Regressions,
+		return fmt.Errorf("baseline comparison failed: %d %s, %d new-function violations",
+			regressions, label,
 			cr.Summary.NewViolations)
 	}
 
@@ -1365,6 +1410,7 @@ func newCrapCmd() *cobra.Command {
 		aiMapperModel          string
 		baselinePath           string
 		baselineRoot           string
+		baselineRegressions    string
 		analysisRoot           string
 		gateOnChange           string
 		analyzerFlag           string
@@ -1409,6 +1455,7 @@ automatically.`,
 				aiMapperModel:          aiMapperModel,
 				baselinePath:           baselinePath,
 				baselineRoot:           baselineRoot,
+				baselineRegressions:    baselineRegressions,
 				analysisRoot:           analysisRoot,
 				analysisRootSet:        cmd.Flags().Changed("analysis-root"),
 				gateOnChange:           gateOnChange,
@@ -1443,6 +1490,8 @@ automatically.`,
 		"path to baseline file for comparison")
 	cmd.Flags().StringVar(&baselineRoot, "baseline-root", "",
 		"module root the baseline was generated under (reconciles historical absolute-path baselines from relocated checkouts)")
+	cmd.Flags().StringVar(&baselineRegressions, "baseline-regressions", string(crap.RegressionScopeAll),
+		"which baseline regressions fail: all, or over-threshold (only a function that got worse on a metric now above the baseline new-function threshold)")
 	cmd.Flags().StringVar(&analysisRoot, "analysis-root", "",
 		"analyze this directory as if gaze was started there; module/package/coverage discovery follows it, while .gaze.yaml discovery, the auto-detected .gaze/baseline.json, explicit file-path flags (--coverprofile, --baseline, --baseline-root, --config), and outputs still resolve from the invocation directory")
 	cmd.Flags().StringVar(&gateOnChange, "gate-on-change", "",

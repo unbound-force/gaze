@@ -1,10 +1,12 @@
 # Test pipeline: unit + integration (Go 1.27), e2e
-# self-checks, and a dogfooded gaze AI report job that consumes the
-# coverage artifact via the reusable workflow and builds gaze from the
-# commit under test (build-from-source). The PR-safe gaze
-# threshold check (JSON, no secrets) gates every PR; the AI report
-# runs where the opencode-config secret resolves. Concurrency: PR
-# runs cancel on supersede; main runs queue (CI-012).
+# self-checks, the dogfooded gaze PR gate, and a dogfooded gaze AI
+# report job. Both reusable workflows consume the coverage artifact and
+# build gaze from the commit under test (build-from-source). The PR
+# gate (no AI, no secrets) compares the PR against coverage built from
+# its base commit and is part of CI OK; the PR-safe gaze threshold
+# check (JSON, no secrets) also gates every PR; the AI report is
+# advisory and runs where the opencode-config secret resolves.
+# Concurrency: PR runs cancel on supersede; main runs queue (CI-012).
 name: Test
 
 on:
@@ -116,6 +118,58 @@ jobs:
       - name: Self-Check Tests
         run: go test -race -count=1 -run 'TestRunSelfCheck' -timeout 30m ./cmd/gaze/...
 
+  # Coverage of the pull request's base commit, built with the same
+  # test command as unit-and-integration, so the gaze gate compares like
+  # with like. Pull requests only: a push has no base to compare against.
+  base-coverage:
+    name: Base Coverage
+    needs: scope
+    if: needs.scope.outputs.code == 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
+
+      - name: Test
+        run: go test -race -count=1 -short -timeout 15m -coverprofile=coverage.out ./...
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-base
+          path: coverage.out
+          if-no-files-found: error
+
+  # The PR gate: fails when the PR adds a function over the CRAP or
+  # GazeCRAP threshold or makes one worse past it, judged against the
+  # base commit rather than repository totals. Runs on code PRs only and
+  # skips transitively on chore PRs and pushes; ci-ok requires it to
+  # succeed exactly when it should run.
+  gaze-gate:
+    name: Gaze Gate
+    needs: [unit-and-integration, base-coverage]
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable_gaze_gate.yml
+    with:
+      coverage-artifact: coverage-out
+      base-coverage-artifact: coverage-base
+      # Gate with the commit under test, not a pinned release.
+      build-from-source: true
+
   # Skips transitively on chore PRs: this job needs
   # unit-and-integration, which the scope job gates. Advisory and
   # deliberately outside ci-ok's needs: a provider outage or rejected
@@ -178,13 +232,16 @@ jobs:
 
   # The required check. Passes only when scope succeeded and the jobs it
   # chose concluded as chosen: unit-and-integration and e2e for code PRs
-  # and pushes, gitleaks for chore PRs. A skipped job counts as passing
-  # and a skipped matrix job reports no per-leg checks, so this is the
-  # only check branch protection should require. always(), not
+  # and pushes, base-coverage and gaze-gate for code PRs, gitleaks for
+  # chore PRs. Every job is checked against what should have happened:
+  # a job skipped by its `if:` counts as passing only where the skip was
+  # intended (the gate on a push or a chore PR), never where it should
+  # have run. A skipped matrix job reports no per-leg checks, so this is
+  # the only check branch protection should require. always(), not
   # !cancelled(): a cancelled run must report a red CI OK, never a skip.
   ci-ok:
     name: CI OK
-    needs: [scope, unit-and-integration, e2e, gitleaks]
+    needs: [scope, unit-and-integration, e2e, base-coverage, gaze-gate, gitleaks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -195,18 +252,28 @@ jobs:
           CODE: ${{ needs.scope.outputs.code }}
           UNIT: ${{ needs.unit-and-integration.result }}
           E2E: ${{ needs.e2e.result }}
+          BASE_COVERAGE: ${{ needs.base-coverage.result }}
+          GATE: ${{ needs.gaze-gate.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          echo "scope=$SCOPE code=$CODE unit-and-integration=$UNIT e2e=$E2E gitleaks=$GITLEAKS"
+          echo "event=$EVENT scope=$SCOPE code=$CODE unit-and-integration=$UNIT e2e=$E2E base-coverage=$BASE_COVERAGE gaze-gate=$GATE gitleaks=$GITLEAKS"
           [ "$SCOPE" = success ] || { echo "::error::scope: $SCOPE"; exit 1; }
           case "$CODE" in
             true) want_code=success want_chore=skipped ;;
             false) want_code=skipped want_chore=success ;;
             *) echo "::error::scope code '$CODE'"; exit 1 ;;
           esac
+          # The gate and its base coverage run on code pull requests only;
+          # their skip on a push or a chore PR is intended, anywhere else
+          # it is a failure.
+          want_gate=skipped
+          if [ "$CODE" = true ] && [ "$EVENT" = pull_request ]; then
+            want_gate=success
+          fi
           fail=0
-          for pair in "unit-and-integration=$UNIT:$want_code" "e2e=$E2E:$want_code" "gitleaks=$GITLEAKS:$want_chore"; do
+          for pair in "unit-and-integration=$UNIT:$want_code" "e2e=$E2E:$want_code" "base-coverage=$BASE_COVERAGE:$want_gate" "gaze-gate=$GATE:$want_gate" "gitleaks=$GITLEAKS:$want_chore"; do
             job=${pair%%=*} rest=${pair#*=}
             got=${rest%%:*} want=${rest#*:}
             if [ "$got" != "$want" ]; then
