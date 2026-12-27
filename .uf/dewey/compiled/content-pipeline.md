@@ -1,7 +1,7 @@
 ---
 topic: content-pipeline
 tier: draft
-compiled_at: 2026-12-14T07:32:35Z
+compiled_at: 2026-12-27T23:10:40Z
 compiled_by: dewey-distill-auto
 synthesis_model: gpt-6.2-sol
 sources:
@@ -14,6 +14,7 @@ sources:
   - content-pipeline-20261101T193417-jay-flowers
   - content-pipeline-20261102T001748-jay-flowers
   - content-pipeline-20261107T184430-jay-flowers
+  - content-pipeline-20261107T173121-jay-flowers
 ---
 
 # content-pipeline
@@ -39,6 +40,8 @@ In Curator spec review, flag the missing blog-issue **task**, not the absence of
 For a borderline Website Documentation Gate call, record the N/A assessment and rationale in the Impact section of `proposal.md` and repeat it as an Open Question in `design.md` so a human can override it at PR review [content-pipeline-20261030T164004-jay-flowers]. In Gaze’s redact-env-values-from-adapter-stderr change, the rationale was that the observable `[REDACTED:<VAR>]` markers introduced no new command, flag, installation step, or workflow, and that consumer guidance belonged in `docs/guides/ci-integration.md`, the reusable-workflow consumer contract designated by `AGENTS.md` [content-pipeline-20261030T164004-jay-flowers]. Verify that the intended in-repo section exists and that the guidance is not duplicated before concurring with or challenging the assessment [content-pipeline-20261030T164004-jay-flowers]. If a human overrides the assessment by filing a website issue, verify its existence and scope with `gh issue view`; for the redaction change, `unbound-force/website#346` was confirmed open and accurately scoped [content-pipeline-20261030T220126-jay-flowers].
 
 For a CI/CD exemption claim, verify three things separately: the change fits an exempt category under `AGENTS.md`, consumer defaults are genuinely unchanged, and the in-repo documentation duty has been met [content-pipeline-20261107T184430-jay-flowers]. Where there is a new input that defaults to false, verify that the existing install path behaves identically rather than relying on the default alone [content-pipeline-20261107T184430-jay-flowers].
+
+In Gaze PR #317 (dogfood-ai-report-from-source), the Curator treated the optional `build-from-source` input in `.github/workflows/reusable_gaze_ai_report.yml` as CI/CD-exempt, so no `unbound-force/website` issue was required [content-pipeline-20261107T173121-jay-flowers]. The input defaulted to false and left the release-install step unchanged, preserving existing consumer behavior byte-for-byte; the input was documented in the repository’s consumer-contract guide [content-pipeline-20261107T173121-jay-flowers].
 
 In Gaze, changes confined to `.github/**` and optional spec artifacts under `openspec/` or `specs/` are exempt from the Website Documentation Gate and the blog and tutorial checks [content-pipeline-20261101T155931-jay-flowers]. For those CI/CD-only changes, verify exactly two in-repo documentation surfaces: the workflow description in the `AGENTS.md` CI/CD section and a house-style Recent Changes entry in `AGENTS.md` [content-pipeline-20261101T155931-jay-flowers]. Gaze has no root `CHANGELOG.md` because GoReleaser generates release notes from conventional commits, so a missing entry is not a valid finding [content-pipeline-20261101T155931-jay-flowers]. Update `docs/guides/ci-integration.md` only when the consumer-facing reusable-workflow contract changes, not when Gaze’s own release pipeline adds internal gates such as `validate-workflow-floor` or `validate-module-major` [content-pipeline-20261101T155931-jay-flowers].
 
