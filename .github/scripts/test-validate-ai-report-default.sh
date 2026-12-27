@@ -5,9 +5,10 @@
 # Tests for validate-ai-report-default.sh.
 #
 # Two layers:
-#   1. Repository-state invariant: this repository's reusable workflow must
-#      contain exactly one parsable gaze-version default in canonical tag
-#      form, so the release gate can never silently stop parsing it.
+#   1. Repository-state invariant: this repository's reusable AI-report and
+#      PR gate workflows must each contain exactly one parsable
+#      gaze-version default in canonical tag form, so the release gate can
+#      never silently stop parsing them.
 #   2. Synthetic cases: each case writes a controlled workflow file and
 #      asserts the validator's exit status.
 
@@ -25,13 +26,17 @@ failures=0
 
 # A release tag that cannot match yields exit 1 only when exactly one default
 # was parsed; exit 2 means the workflow's default is no longer parsable.
-repo_status=0
-"$validator" -- v0.0.0-invariant-probe \
-  "$repository_root/.github/workflows/reusable_gaze_ai_report.yml" >/dev/null 2>&1 || repo_status=$?
-if [[ "$repo_status" -ne 1 ]]; then
-  printf 'FAIL: repository workflow gaze-version default is not parsable (status %d)\n' "$repo_status" >&2
-  failures=$((failures + 1))
-fi
+# Both reusable workflows that install a gaze release carry the default:
+# the AI report and the PR gate (release.yml validates each).
+for repo_workflow in reusable_gaze_ai_report.yml reusable_gaze_gate.yml; do
+  repo_status=0
+  "$validator" -- v0.0.0-invariant-probe \
+    "$repository_root/.github/workflows/$repo_workflow" >/dev/null 2>&1 || repo_status=$?
+  if [[ "$repo_status" -ne 1 ]]; then
+    printf 'FAIL: repository workflow %s gaze-version default is not parsable (status %d)\n' "$repo_workflow" "$repo_status" >&2
+    failures=$((failures + 1))
+  fi
+done
 
 # --- Synthetic cases ---------------------------------------------------------
 

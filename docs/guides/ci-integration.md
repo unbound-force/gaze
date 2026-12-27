@@ -2,6 +2,8 @@
 
 Integrate Gaze into your CI pipeline to enforce code quality thresholds on every push and pull request. This guide covers GitHub Actions — the same patterns apply to any CI system that runs shell commands.
 
+For a check you can make required, use the [PR gate](#pr-gate-reusable-workflow). It needs no AI and no secrets, and it fails only on what the pull request changed: a new function over the threshold, or a function made worse past it.
+
 ## How It Works
 
 Gaze's CI integration follows a three-step pattern:
@@ -482,6 +484,153 @@ The `setup` input is required in practice whenever `analyzer` is set: the report
   `go.mod requires go >= 1.27.5`. `build-from-source: true` builds the
   checked-out gaze tree and carries the same requirement.
 
+## PR Gate (Reusable Workflow)
+
+The PR gate is a second reusable workflow, `.github/workflows/reusable_gaze_gate.yml`, built to be a required check: it needs no AI and no secrets, and it judges what a pull request changed instead of the repository's totals. A whole-repository limit blames the wrong PR. Once `main` creeps over it, every unrelated pull request fails. While `main` is under it, a pull request can add risky functions until the headroom runs out. The gate avoids both.
+
+### What the gate checks
+
+The gate checks out the pull request's base commit in a git worktree, scores it with the same gaze binary (and the same external analyzer) as the pull request, then runs [`gaze crap`](../reference/cli/crap.md) at the pull request with `--baseline=<base report> --baseline-regressions=over-threshold`. It fails when the pull request:
+
+- **adds a function over a threshold** — its CRAP or GazeCRAP score is above the threshold (an untested complex function, for example), or
+- **makes an existing function worse past a threshold** — a metric that rose by more than epsilon (0.5) is now above its threshold.
+
+It passes when a pull request touches a function that was already over a threshold without making it worse, and when it makes a function a little worse while it stays at or under the threshold. The thresholds are the baseline comparison's, read from the pull request's `.gaze.yaml`: `baseline.new_function_threshold` (CRAP) and `baseline.new_function_gaze_crap_threshold` (GazeCRAP), both `30` by default, compared with a strict `>`. See [Tuning Comparison Sensitivity](#tuning-comparison-sensitivity).
+
+The gate fails, and never passes, when it cannot measure. Each of these stops the job with the reason in the log and the step summary:
+
+- either coverage artifact is missing, or (Go) its coverprofile is empty or holds no coverage blocks;
+- in analyzer mode, no function has any line coverage on a side: the analyzer found no coverage data;
+- the base commit is unavailable (for example, a `push` event with no `base-ref`), or gaze cannot analyze either side;
+- a side scores no functions;
+- contract coverage could not be computed for any package on a side (`ssa_all_degraded`), so GazeCRAP cannot be compared. When SSA degraded for only some packages, the gate warns and compares CRAP alone for those functions.
+
+The step summary lists each failing function with its base and pull-request scores.
+
+### Calling the gate
+
+The caller produces two coverage artifacts with the same test command: one at the pull request and one at its base commit. Coverage from different commands (for example, with and without `-short`) is not comparable. A matrix job keeps the two identical:
+
+```yaml
+name: Gaze Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.side }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        side: [pr, base]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          # An empty ref checks out the pull request (the default).
+          ref: ${{ matrix.side == 'base' && github.event.pull_request.base.sha || '' }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: "1.27"
+          check-latest: true
+      - run: go test -race -count=1 -short -coverprofile=coverage.out ./...
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: coverage-${{ matrix.side }}
+          path: coverage.out
+          if-no-files-found: error
+
+  gaze-gate:
+    name: Gaze Gate
+    needs: test
+    # Run even when a test job failed, so the gate fails on the missing
+    # coverage instead of being skipped (see "Making the gate required").
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+    uses: unbound-force/gaze/.github/workflows/reusable_gaze_gate.yml@v2.11.0
+    with:
+      coverage-artifact: coverage-pr
+      base-coverage-artifact: coverage-base
+```
+
+[`gaze init --ci`](../reference/cli/init.md#ci-workflow-scaffolding) scaffolds this workflow as `.github/workflows/gaze-gate.yml`, next to the AI report, for the Go, Node (npm, Bun, `node:test`), and Python variants. The gate first ships in `v2.11.0`.
+
+### Gate inputs
+
+| Input | Required | Default | Description |
+| --- | --- | --- | --- |
+| `coverage-artifact` | yes | — | Artifact holding the pull request's coverage data. |
+| `base-coverage-artifact` | yes | — | Artifact holding coverage data built from the base commit with the same test command. |
+| `coverprofile` | no | `coverage.out` | Go mode: the coverprofile's path inside both artifacts, relative to the checkout root. |
+| `base-ref` | no | `""` | Commit to compare against. Empty means the pull request's base SHA. |
+| `changed-packages-only` | no | `true` | Go mode: score only the packages the pull request touched (see [Speed](#speed)). |
+| `max-crapload` | no | `-1` (unset) | Optional whole-repository limit on the CRAPload. |
+| `max-gaze-crapload` | no | `-1` (unset) | Optional whole-repository limit on the GazeCRAPload. |
+| `min-contract-coverage` | no | `-1` (unset) | Optional whole-repository floor on average contract coverage. |
+| `gaze-version` | no | the release tag shipping the file | gaze release tag to install. |
+| `go-version` | no | `1.27` | Go toolchain for `setup-go`. |
+| `analyzer`, `language`, `packages`, `setup`, `node-version`, `python-version` | no | as in the [AI report](#inputs-and-secrets) | External-analyzer support, with the same meaning as in the AI report. `setup` runs in the pull request checkout, and both sides are analyzed with the analyzer it installs. |
+
+The whole-repository limits are off by default, so a pull request is never blamed for debt already on `main`. When you set one, the gate also runs a full `gaze report` with that limit after the change check passes. An explicit `0` is a live limit, as in the AI report. The gate declares no secrets, so fork and Dependabot pull requests are gated like any other.
+
+### Making the gate required
+
+**Directly.** After the gate has run once on a pull request, add its check to the branch protection rule (or ruleset) for `main`. A reusable workflow's check is named `<caller job name> / <called job name>`, so the scaffolded workflow reports `Gaze Gate / Gaze Gate`.
+
+**Through an aggregate job.** Repositories that require a single aggregate check, such as this repository's `CI OK`, add the gate to that job's `needs` and check its result there. GitHub treats a skipped job as passing, both as a required check and in a `needs` chain that does not inspect results. A gate skipped by `if:` must therefore count as a pass only where the skip was intended, for example a `push` event or a pull request that changes only non-code files. Anywhere else, a skip is a failure. Run the aggregate with `if: always()` so it reports even when a dependency failed or was cancelled, then compare each result with what the event called for:
+
+```yaml
+  ci-ok:
+    name: CI OK
+    needs: [test, gaze-gate]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TEST: ${{ needs.test.result }}
+          GATE: ${{ needs.gaze-gate.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          [ "$TEST" = success ] || { echo "::error::test: $TEST"; exit 1; }
+          # The gate runs on pull requests only; its skip is intended on a push.
+          want_gate=skipped
+          [ "$EVENT" != pull_request ] || want_gate=success
+          [ "$GATE" = "$want_gate" ] || { echo "::error::gaze-gate: $GATE, want $want_gate"; exit 1; }
+```
+
+The same reasoning is why the scaffolded `gaze-gate` job runs with `if: ${{ !cancelled() }}`. If it used the default `success()`, a failed test job would skip the gate, and the skipped required check would read as a pass.
+
+### Speed
+
+In Go mode the gate scores only the packages the pull request touched, on both sides, and gives the same verdict for them as a full run. A function's CRAP and GazeCRAP scores depend only on its own complexity, its coverage entries in the profile, and its own package's tests. Each changed file counts for the nearest enclosing package that `go list <packages>` lists in that tree, so changed test data and embedded files count for the package that reads them. The gate scores the full `packages` pattern instead when:
+
+- `go.mod`, `go.sum`, `go.work`, `go.work.sum`, or `.gaze.yaml` changed,
+- the pull request touches no package (for example, a documentation-only change), or
+- a touched package has no functions on one side.
+
+Turn the narrowing off with `changed-packages-only: false` when tests in one package produce coverage for another (`go test -coverpkg=...`). In that setup a change to package A's tests can move package B's coverage, and narrowing would not score B. The optional whole-repository limits always analyze the full pattern.
+
+External analyzers always score the full `packages` pattern: the gate cannot map changed files to an analyzer's packages, so it does not narrow them.
+
+### Limits
+
+- Go mode assumes a Go module rooted at the repository root, as the AI report does.
+- The gate runs on `pull_request` events. On other events, pass `base-ref`, or the job fails for lack of a base.
+- A function is matched between the base and the pull request by its `file:function` key, so a moved or renamed function reads as removed plus new, and the new one is judged as a new function.
+- The Bun and `node:test` variants write lcov coverage, which the TypeScript analyzer does not read yet. Until it does, their gate fails with "cannot measure" rather than passing without coverage.
+- Testing the base commit doubles the caller's test time, though the two test runs proceed in parallel.
+
 ## Coverage Profile Reuse
 
 The `--coverprofile` flag is the key to avoiding double test runs. Without it, [`gaze report`](../reference/cli/report.md) spawns its own `go test -coverprofile` internally — meaning your tests run twice per CI job.
@@ -584,6 +733,8 @@ Each function is matched between baseline and current results by its `file:funct
 | `removed` | Function in baseline but not in current results |
 
 The comparison passes when there are zero regressions and zero new-function violations. `gaze crap` exits with code 1 when the comparison fails -- independently of any threshold flags (`--max-crapload`, etc.).
+
+`--baseline-regressions=over-threshold` narrows which regressions fail: only a function that got worse on a metric now above its new-function threshold. A function that got a little worse but stays at or under the threshold, or one already over it that did not get worse, passes. The [PR gate](#pr-gate-reusable-workflow) uses this rule against a baseline built from the pull request's base commit.
 
 ### CI Workflow with Baseline
 

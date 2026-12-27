@@ -33,6 +33,7 @@ At least one package pattern is required. Use `./...` to analyze the entire modu
 | `--ai-mapper` | `string` | `""` | AI backend for assertion mapping fallback: `claude`, `gemini`, `ollama`, or `opencode`. When set, unmapped assertions are sent to the AI for semantic matching. |
 | `--ai-mapper-model` | `string` | `""` | Model name for the AI mapper. Required when `--ai-mapper=ollama`. |
 | `--baseline` | `string` | `""` | Path to a baseline JSON file for comparison. Overrides auto-detection of `.gaze/baseline.json` and the `baseline.file` config value. Errors if the specified file does not exist. |
+| `--baseline-regressions` | `string` | `all` | Which baseline regressions fail the comparison. `all` fails on every regression. `over-threshold` fails only on a function that got worse on a metric now above its new-function threshold (`baseline.new_function_threshold` for CRAP, `baseline.new_function_gaze_crap_threshold` for GazeCRAP); new-function violations fail as usual. The [PR gate](../../guides/ci-integration.md#pr-gate-reusable-workflow) runs with `over-threshold`. See [Regressions over the threshold](#regressions-over-the-threshold). |
 | `--baseline-root` | `string` | `""` | Module root the baseline was generated under. Reconciles historical absolute-path baselines from relocated checkouts to module-relative paths before comparison. Inert when the baseline is module-relative or absent; no `.gaze.yaml` equivalent. See [Baseline path compatibility](#baseline-path-compatibility). |
 | `--analysis-root` | `string` | `""` (CWD) | Analyze this directory as if Gaze was started there: discovery — module root, packages, coverage, the external analyzer session root — follows it, while `.gaze.yaml`, the auto-detected `.gaze/baseline.json`, explicitly passed file-path flags (`--coverprofile`, `--baseline`, `--baseline-root`), and outputs still resolve from the invocation directory. See [Analysis root](#analysis-root). |
 | `--gate-on-change` | `string` | `""` | Fail if any function modified in the current changeset exceeds the CRAP threshold. Accepts a git ref (e.g., `origin/main`, `HEAD~3`) or `staged` for index-only changes. Requires `git` on PATH. |
@@ -185,6 +186,21 @@ Baseline Comparison
   New Functions: 2 (0 violations)
   Removed Functions: 1
 ```
+
+### Regressions over the threshold
+
+By default any regression fails the comparison, however small. A function whose CRAP score moves from 2 to 3 fails too. `--baseline-regressions=over-threshold` fails only on the regressions that matter for change risk: a CRAP increase beyond epsilon that leaves the score above `baseline.new_function_threshold`, or a GazeCRAP increase beyond epsilon that leaves it above `baseline.new_function_gaze_crap_threshold`. Both thresholds default to 30 and use a strict `>`, the same boundary as a new function.
+
+```bash
+# Score the base commit, then judge the change against it
+gaze crap --format=json --coverprofile=base.out ./... > base.json   # at the base commit
+gaze crap --coverprofile=coverage.out ./... \
+  --baseline=base.json --baseline-regressions=over-threshold        # at the pull request
+```
+
+With this scope, the text output counts the failing regressions (`3 regressions (1 over threshold), ...`) and lists them in a `Regressions (over threshold)` table, apart from the ones that pass. The JSON `comparison` object gains `regression_scope: "over-threshold"` and `regression_violations`, and each failing regression in `scores` carries `violation: true`. The default `all` scope emits none of these fields, so its output is unchanged.
+
+An explicit `--baseline` is also compared when `--analyzer` or `--language` is set, with the same rules. External-analyzer runs never auto-detect `.gaze/baseline.json`.
 
 ### Baseline path compatibility
 

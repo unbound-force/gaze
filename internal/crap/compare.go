@@ -25,6 +25,24 @@ type CompareOptions struct {
 	// independently from the CRAP threshold — either metric
 	// exceeding its threshold triggers a violation.
 	NewFunctionGazeCRAPThreshold float64
+
+	// RegressionScope selects which regressions fail the comparison.
+	// The zero value means RegressionScopeAll.
+	RegressionScope RegressionScope
+}
+
+// ParseRegressionScope validates a --baseline-regressions value. The
+// empty string maps to RegressionScopeAll.
+func ParseRegressionScope(s string) (RegressionScope, error) {
+	switch RegressionScope(s) {
+	case "", RegressionScopeAll:
+		return RegressionScopeAll, nil
+	case RegressionScopeOverThreshold:
+		return RegressionScopeOverThreshold, nil
+	default:
+		return "", fmt.Errorf("invalid regression scope %q: want %q or %q",
+			s, RegressionScopeAll, RegressionScopeOverThreshold)
+	}
 }
 
 // LoadBaseline deserializes a crap.Report from JSON read from r.
@@ -190,11 +208,58 @@ func buildComparisonSummary(result *ComparisonResult, opts CompareOptions) Compa
 		}
 	}
 
-	// Pass when zero regressions and zero new-function violations
-	// (D7).
-	summary.Passed = summary.Regressions == 0 && summary.NewViolations == 0
+	// Pass when zero failing regressions and zero new-function
+	// violations (D7). Under RegressionScopeAll every regression fails;
+	// under RegressionScopeOverThreshold only the ones that end above a
+	// threshold on the metric that got worse do.
+	failingRegressions := summary.Regressions
+	if opts.RegressionScope == RegressionScopeOverThreshold {
+		violations := 0
+		for _, d := range result.Deltas {
+			if isRegressionViolation(d, opts.Epsilon, opts.NewFunctionThreshold, opts.NewFunctionGazeCRAPThreshold) {
+				violations++
+			}
+		}
+		summary.RegressionScope = RegressionScopeOverThreshold
+		summary.RegressionViolations = &violations
+		failingRegressions = violations
+	}
+	summary.Passed = failingRegressions == 0 && summary.NewViolations == 0
 
 	return summary
+}
+
+// isRegressionViolation reports whether a matched function's
+// regression fails the over-threshold gate: the CRAP score rose by more
+// than epsilon and now strictly exceeds crapThreshold, or the GazeCRAP
+// score (when both sides carry it) rose by more than epsilon and now
+// strictly exceeds gazeCRAPThreshold. Judging each metric on its own
+// keeps a small CRAP rise in a function whose GazeCRAP was already, and
+// unchangedly, over its threshold from failing the gate. The strict
+// greater-than boundary matches isNewFunctionViolation, so a function
+// added at a score and a function raised to that score are judged the
+// same.
+func isRegressionViolation(d FunctionDelta, epsilon, crapThreshold, gazeCRAPThreshold float64) bool {
+	if d.Status != StatusRegression {
+		return false
+	}
+	if d.CRAPDelta > epsilon && d.Current.CRAP > crapThreshold {
+		return true
+	}
+	return d.GazeCRAPDelta != nil && *d.GazeCRAPDelta > epsilon &&
+		d.Current.GazeCRAP != nil && *d.Current.GazeCRAP > gazeCRAPThreshold
+}
+
+// IsRegressionViolation reports whether d is a regression that fails
+// the comparison summarized by s: every regression under
+// RegressionScopeAll, and under RegressionScopeOverThreshold only one
+// whose worsened metric ends above its threshold. Renderers use it to
+// mark the failing rows.
+func (s ComparisonSummary) IsRegressionViolation(d FunctionDelta) bool {
+	if s.RegressionScope != RegressionScopeOverThreshold {
+		return d.Status == StatusRegression
+	}
+	return isRegressionViolation(d, s.Epsilon, s.NewFunctionThreshold, s.NewFunctionGazeCRAPThreshold)
 }
 
 // exceedsThreshold reports whether s meets or exceeds either the CRAP or

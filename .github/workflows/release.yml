@@ -8,9 +8,9 @@
 # module-major check (tag major vs. the go.mod module path), the
 # workflow-floor check (tag vs. the minWorkflowTag floor that `gaze init
 # --ci` enforces; above-floor releases require the floor tag to exist and
-# contain the reusable AI-report workflow), and the AI-report default
-# check (the reusable workflow's gaze-version default must equal the tag,
-# since callers pinned to the tag inherit that default).
+# contain the reusable AI-report workflow), and the default check (the
+# gaze-version defaults of the reusable AI-report and PR gate workflows
+# must equal the tag, since callers pinned to the tag inherit them).
 #
 # Then ship runs:
 #   settings    signing needs all of the MACOS_* secrets or none; a partial
@@ -104,6 +104,9 @@ jobs:
 
       - name: Validate reusable AI-report gaze-version default against release tag
         run: .github/scripts/validate-ai-report-default.sh -- "$RELEASE_TAG"
+
+      - name: Validate reusable gate gaze-version default against release tag
+        run: .github/scripts/validate-ai-report-default.sh -- "$RELEASE_TAG" .github/workflows/reusable_gaze_gate.yml
 
   release:
     name: Release

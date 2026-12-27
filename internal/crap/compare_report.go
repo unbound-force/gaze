@@ -28,6 +28,12 @@ type comparisonScoreJSON struct {
 
 	// Status classifies this function's change direction.
 	Status FunctionStatus `json:"status,omitempty"`
+
+	// Violation marks a regression that fails the comparison. Set only
+	// under the over-threshold regression scope, where a regression can
+	// pass; under the default scope every regression fails and the
+	// field is omitted, keeping that output unchanged.
+	Violation bool `json:"violation,omitempty"`
 }
 
 // newFunctionJSON is a local struct for new functions in comparison
@@ -111,6 +117,9 @@ func WriteComparisonJSON(w io.Writer, result *ComparisonResult, cgr ...*ChangeGa
 				cs.GazeCRAPDelta = d.GazeCRAPDelta
 			}
 			cs.Status = d.Status
+			if result.Summary.RegressionScope == RegressionScopeOverThreshold {
+				cs.Violation = result.Summary.IsRegressionViolation(d)
+			}
 		}
 
 		scores = append(scores, cs)
@@ -178,20 +187,35 @@ func WriteComparisonText(w io.Writer, result *ComparisonResult) error {
 	}
 	_, _ = fmt.Fprintf(w, "--- Baseline Comparison: %s ---\n", passLabel)
 
-	// Counts line.
-	_, _ = fmt.Fprintf(w, "%d regressions, %d improvements, %d new, %d removed, %d unchanged\n",
-		result.Summary.Regressions,
+	// Counts line. The over-threshold scope names how many of the
+	// regressions fail, since the rest pass.
+	regressions := fmt.Sprintf("%d regressions", result.Summary.Regressions)
+	if result.Summary.RegressionViolations != nil {
+		regressions = fmt.Sprintf("%d regressions (%d over threshold)",
+			result.Summary.Regressions, *result.Summary.RegressionViolations)
+	}
+	_, _ = fmt.Fprintf(w, "%s, %d improvements, %d new, %d removed, %d unchanged\n",
+		regressions,
 		result.Summary.Improvements,
 		result.Summary.NewFunctions+result.Summary.NewViolations,
 		result.Summary.RemovedFunctions,
 		result.Summary.Unchanged,
 	)
 
-	// Regressions table.
-	writeComparisonDeltaTable(w, "Regressions", result.Deltas, StatusRegression)
+	// Regressions table. Under the over-threshold scope the failing
+	// regressions and the passing ones get separate tables.
+	if result.Summary.RegressionScope == RegressionScopeOverThreshold {
+		isViolation := result.Summary.IsRegressionViolation
+		writeComparisonDeltaTable(w, "Regressions (over threshold)", result.Deltas, isViolation)
+		writeComparisonDeltaTable(w, "Regressions (within threshold)", result.Deltas, func(d FunctionDelta) bool {
+			return d.Status == StatusRegression && !isViolation(d)
+		})
+	} else {
+		writeComparisonDeltaTable(w, "Regressions", result.Deltas, hasStatus(StatusRegression))
+	}
 
 	// Improvements table.
-	writeComparisonDeltaTable(w, "Improvements", result.Deltas, StatusImprovement)
+	writeComparisonDeltaTable(w, "Improvements", result.Deltas, hasStatus(StatusImprovement))
 
 	// New functions with violations.
 	writeComparisonNewFunctions(w, result.NewFunctions,
@@ -204,18 +228,23 @@ func WriteComparisonText(w io.Writer, result *ComparisonResult) error {
 	return nil
 }
 
-// writeComparisonDeltaTable writes a table of function deltas
-// filtered by the given status. Omitted if no deltas match.
+// hasStatus returns a delta filter matching one status.
+func hasStatus(status FunctionStatus) func(FunctionDelta) bool {
+	return func(d FunctionDelta) bool { return d.Status == status }
+}
+
+// writeComparisonDeltaTable writes a table of the function deltas
+// that match the filter. Omitted if no deltas match.
 //
 // When any matching delta has GazeCRAP data, the table uses a
 // two-row-per-function format: function name on its own line,
 // then indented GazeCRAP row (first) and CRAP row (second).
 // When no GazeCRAP data is available, the single-row format is
 // preserved for backward compatibility.
-func writeComparisonDeltaTable(w io.Writer, title string, deltas []FunctionDelta, status FunctionStatus) {
+func writeComparisonDeltaTable(w io.Writer, title string, deltas []FunctionDelta, match func(FunctionDelta) bool) {
 	var matching []FunctionDelta
 	for _, d := range deltas {
-		if d.Status == status {
+		if match(d) {
 			matching = append(matching, d)
 		}
 	}

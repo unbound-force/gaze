@@ -1438,7 +1438,7 @@ func TestResolveBaselineAndCompare_NoBaseline(t *testing.T) {
 	dir := t.TempDir() // no .gaze/baseline.json here
 	var stderr bytes.Buffer
 
-	cr, err := resolveBaselineAndCompare("", "", dir, dir, &stderr, rpt)
+	cr, err := resolveBaselineAndCompare("", "", dir, dir, &stderr, rpt, crap.RegressionScopeAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1467,7 +1467,7 @@ func TestResolveBaselineAndCompare_BaselinePresent(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	cr, baselineErr := resolveBaselineAndCompare("", "", dir, dir, &stderr, rpt)
+	cr, baselineErr := resolveBaselineAndCompare("", "", dir, dir, &stderr, rpt, crap.RegressionScopeAll)
 	if baselineErr != nil {
 		t.Fatalf("unexpected error: %v", baselineErr)
 	}
@@ -1486,7 +1486,7 @@ func TestResolveBaselineAndCompare_LoadError(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	cr, err := resolveBaselineAndCompare(corruptPath, "", dir, dir, &stderr, rpt)
+	cr, err := resolveBaselineAndCompare(corruptPath, "", dir, dir, &stderr, rpt, crap.RegressionScopeAll)
 	if err == nil {
 		t.Fatal("expected error for corrupt baseline")
 	}
@@ -1530,7 +1530,7 @@ func TestResolveBaselineAndCompare_InvocationConfigDirSplit(t *testing.T) {
 	current.Scores[0].CRAP = 6.5
 
 	var stderr bytes.Buffer
-	cr, err := resolveBaselineAndCompare("", "", moduleDir, configDir, &stderr, current)
+	cr, err := resolveBaselineAndCompare("", "", moduleDir, configDir, &stderr, current, crap.RegressionScopeAll)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
