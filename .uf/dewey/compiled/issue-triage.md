@@ -1,7 +1,7 @@
 ---
 topic: issue-triage
 tier: draft
-compiled_at: 2026-12-14T07:34:54Z
+compiled_at: 2026-12-27T23:14:49Z
 compiled_by: dewey-distill-auto
 synthesis_model: gpt-6.2-sol
 sources:
@@ -45,6 +45,10 @@ sources:
   - issue-triage-20261101T183819-jay-flowers
   - issue-triage-20261101T183825-jay-flowers
   - issue-triage-20261101T183826-jay-flowers
+  - bug-patterns-20261101T183821-jay-flowers
+  - ci-cd-20261124T232747-jay-flowers
+  - gitignore-20261124T213844-jay-flowers
+  - gitignore-20261124T232754-jay-flowers
 ---
 
 # issue-triage
@@ -83,17 +87,31 @@ For a command rename, search for the old slash-prefixed spelling so valid slash-
 
 Compare cleanup trackers by their current actionable matches, not their original overlap. Gaze #244 and #292 started with different file lists but converged on the same two constitution references once unrelated fixes landed. [issue-triage-20261101T182736-jay-flowers, issue-triage-20261101T182743-jay-flowers] Keep one tracker before work starts: in this case, retain the earlier #244 and its amendment requirements, and carry over useful scope boundaries from #292, such as excluding scaffold-owned paths. [issue-triage-20261101T182736-jay-flowers, issue-triage-20261101T182738-jay-flowers, issue-triage-20261101T182741-jay-flowers, issue-triage-20261101T182743-jay-flowers]
 
+## Verify dispatch parity for shared CLI flags
+
+Check each sibling command’s dispatch gate, not just its flag registrations: `runReport` checked only `if p.analyzerFlag == ""`, so it accepted `--language` alone but silently fell through to the Go-native pipeline. [bug-patterns-20261101T183821-jay-flowers] PR #281 fixed the same defect in `runCrap` and `runQuality`, while the `runReport` case was tracked as OpenSpec deferral D7 in issue #282; an accepted flag that is silently ignored is still a bug, even when tracked as a deferral. [bug-patterns-20261101T183821-jay-flowers]
+
+Wire every command that registers the shared flags to dispatch when either flag is set, and test each flag alone on each command in the same change; for example, `reportParams` with only `languageFlag` set must select the external-analyzer session. [bug-patterns-20261101T183821-jay-flowers] Extend the external-analyzer protocol’s guard-removal test rule: replace the rejection test with an acceptance test and cover the binary-not-found case using the `fake_analyzer` test binary. [bug-patterns-20261101T183821-jay-flowers]
+
 ## Make documentation checks prove the fix
 
 For shared CLI flags, derive the command inventory from flag registrations in code, check whether the flags are hidden, and compare each command’s reference page. In gaze #283, `--analyzer` and `--language` were registered on `crap`, `quality`, `docscan`, and `report`, but PR #281 updated only the `crap` and `quality` pages and the `report` gap survived three review rounds. [issue-triage-20261101T183315-jay-flowers, issue-triage-20261101T183317-jay-flowers] Point to a sibling page for wording, but make the acceptance check assert the exact rows in `docs/reference/cli/report.md`. [issue-triage-20261101T183309-jay-flowers, issue-triage-20261101T183315-jay-flowers, issue-triage-20261101T183317-jay-flowers]
 
 Run the proposed done-check before the fix and verify that it fails for the expected reason. The directory-wide check in gaze #283 already returned four files without finding `report.md`, because even prose such as “languages” could match; counting matches did not prove the target page documented either flag. [issue-triage-20261101T183309-jay-flowers]
 
+## Anchor build-artifact ignore patterns
+
+A bare `.gitignore` pattern such as `gaze` matches files and directories at any depth; in gaze, it hid new Go test files under `cmd/gaze/` from `git status` and review, so they could be left uncommitted. [gitignore-20261124T213844-jay-flowers, gitignore-20261124T232754-jay-flowers] Remove the bare pattern and keep `/gaze` so only the root build artifact is ignored, not the same-named source directory. [gitignore-20261124T213844-jay-flowers, gitignore-20261124T232754-jay-flowers]
+
 ## Preserve enforcement when scoping lint gates
 
 Read the live linter configuration and check each acceptance criterion independently; issue links and spec history can miss changes that land as CI fixups or feature bookkeeping. In gaze #295, much of the exclusion work was already in `.mega-linter.yml`, but `openspec/schemas/` templates remained uncovered: the unanchored `specs/` pattern matches `openspec/specs/`, not `openspec/schemas/`. [issue-triage-20261101T183025-jay-flowers, issue-triage-20261101T183026-jay-flowers] Check nearby learning records for undocumented changes, and distinguish path exclusions from the separate baseline, tracking, and policy documentation deliverables. [issue-triage-20261101T183025-jay-flowers, issue-triage-20261101T183026-jay-flowers]
 
 Distinguish authorized gate scoping from bypassing a failing check. A well-scoped request is human-initiated, documents each generated, tool-owned, or historical path exemption, preserves blocking enforcement on user-facing files, and tracks remaining violations rather than erasing them; gaze’s existing exemption for byte-identical scaffold mirrors is a precedent. Put Markdown style exemptions in `MARKDOWN_MARKDOWNLINT_FILTER_REGEX_EXCLUDE`, not `FILTER_REGEX_EXCLUDE`, so they do not remove coverage from other linters or secret scanning. [issue-triage-20261101T183030-jay-flowers, issue-triage-20261101T183025-jay-flowers]
+
+## Scope full-history checkouts to pull-request classification
+
+In GitHub Actions classify/skip-gate workflows, an unconditional `actions/checkout` with `fetch-depth: 0` clones the full history on every run, even when the push-to-main classify branch sets a static output from `github.event_name` without reading the working tree. [ci-cd-20261124T232747-jay-flowers] Gate checkout with `if: github.event_name == 'pull_request'`, since only the three-dot `base...head` pull-request diff needs the full history. [ci-cd-20261124T232747-jay-flowers] Treat this as LOW severity when a short timeout bounds the cost, but flag the redundant checkout on every default-branch run. [ci-cd-20261124T232747-jay-flowers]
 
 ## Recognize intentional policy reversals in release hardening
 
