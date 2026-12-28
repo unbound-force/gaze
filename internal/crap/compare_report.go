@@ -79,33 +79,40 @@ type comparisonOutputJSON struct {
 //   - changed_functions / changed_functions_summary: change-gate results
 //     when a change gate result is provided (optional, D8)
 func WriteComparisonJSON(w io.Writer, result *ComparisonResult, cgr ...*ChangeGateResult) error {
-	// Build the delta lookup map for fast per-score enrichment.
-	deltaMap := make(map[string]FunctionDelta, len(result.Deltas))
+	// Look deltas and new functions up by position identity (file,
+	// function, line, end line), consuming entries in order. scoreKey
+	// alone is not unique: several functions can share a file and
+	// name, and a lookup on it would attach one function's delta to
+	// all of them, hiding the failing one (issue #593). Compare emits
+	// both lists in current-report order, so consuming queues in that
+	// order lines duplicates up exactly.
+	deltaQueue := make(map[string][]FunctionDelta, len(result.Deltas))
 	for _, d := range result.Deltas {
-		key := scoreKey(d.Current)
-		deltaMap[key] = d
+		key := scoreIdentity(d.Current)
+		deltaQueue[key] = append(deltaQueue[key], d)
 	}
-
-	// Build the new-function set for status classification.
-	newFuncSet := make(map[string]bool, len(result.NewFunctions))
+	newFuncCount := make(map[string]int, len(result.NewFunctions))
 	for _, nf := range result.NewFunctions {
-		newFuncSet[scoreKey(nf)] = true
+		newFuncCount[scoreIdentity(nf)]++
 	}
 
 	// Assemble enriched scores from the current report's scores.
 	scores := make([]comparisonScoreJSON, 0, len(result.Report.Scores))
 	for _, s := range result.Report.Scores {
-		key := scoreKey(s)
+		key := scoreIdentity(s)
 
 		// Skip scores that are in the new-functions list — they
 		// appear in the separate new_functions section.
-		if newFuncSet[key] {
+		if newFuncCount[key] > 0 {
+			newFuncCount[key]--
 			continue
 		}
 
 		cs := comparisonScoreJSON{Score: s}
 
-		if d, ok := deltaMap[key]; ok {
+		if q := deltaQueue[key]; len(q) > 0 {
+			d := q[0]
+			deltaQueue[key] = q[1:]
 			baselineCRAP := d.Baseline.CRAP
 			cs.BaselineCRAP = &baselineCRAP
 			cs.CRAPDelta = &d.CRAPDelta
@@ -202,6 +209,10 @@ func WriteComparisonText(w io.Writer, result *ComparisonResult) error {
 		result.Summary.Unchanged,
 	)
 
+	if n := result.Summary.AmbiguousMatches; n > 0 {
+		_, _ = fmt.Fprintf(w, "%d functions share a file and name with others and could not be matched to one baseline entry; judged as new functions\n", n)
+	}
+
 	// Regressions table. Under the over-threshold scope the failing
 	// regressions and the passing ones get separate tables.
 	if result.Summary.RegressionScope == RegressionScopeOverThreshold {
@@ -269,8 +280,7 @@ func writeComparisonDeltaTable(w io.Writer, title string, deltas []FunctionDelta
 		// Two-row format: function name on its own line,
 		// then indented GazeCRAP (first) and CRAP (second).
 		for _, d := range matching {
-			label := fmt.Sprintf("%s (%s)",
-				d.Current.Function, shortenPath(d.Current.File))
+			label := comparisonLabel(d.Current)
 			_, _ = fmt.Fprintf(w, "  %s\n", label)
 
 			if d.GazeCRAPDelta != nil &&
@@ -288,8 +298,7 @@ func writeComparisonDeltaTable(w io.Writer, title string, deltas []FunctionDelta
 	} else {
 		// Single-row format (no GazeCRAP data).
 		for _, d := range matching {
-			label := fmt.Sprintf("%s (%s)",
-				d.Current.Function, shortenPath(d.Current.File))
+			label := comparisonLabel(d.Current)
 			_, _ = fmt.Fprintf(w, "  %-40s  %-10.1f  %-10.1f  %+.1f\n",
 				label, d.Baseline.CRAP, d.Current.CRAP,
 				d.CRAPDelta)
@@ -318,7 +327,7 @@ func writeComparisonNewFunctions(w io.Writer, newFuncs []Score, crapThreshold, g
 	if len(violations) > 0 {
 		_, _ = fmt.Fprintf(w, "\nNew Functions (violations):\n")
 		for _, s := range violations {
-			label := fmt.Sprintf("%s (%s)", s.Function, shortenPath(s.File))
+			label := comparisonLabel(s)
 			if s.GazeCRAP != nil {
 				_, _ = fmt.Fprintf(w, "  %-40s  CRAP: %.1f  GazeCRAP: %.1f  [VIOLATION]\n",
 					label, s.CRAP, *s.GazeCRAP)
@@ -333,7 +342,7 @@ func writeComparisonNewFunctions(w io.Writer, newFuncs []Score, crapThreshold, g
 		_, _ = fmt.Fprintf(w, "\nNew Functions:\n")
 		for _, s := range informational {
 			_, _ = fmt.Fprintf(w, "  %-40s  CRAP: %.1f\n",
-				fmt.Sprintf("%s (%s)", s.Function, shortenPath(s.File)),
+				comparisonLabel(s),
 				s.CRAP)
 		}
 	}
@@ -349,7 +358,20 @@ func writeComparisonRemovedFunctions(w io.Writer, removed []Score) {
 	_, _ = fmt.Fprintf(w, "\nRemoved Functions:\n")
 	for _, s := range removed {
 		_, _ = fmt.Fprintf(w, "  %-40s  CRAP: %.1f\n",
-			fmt.Sprintf("%s (%s)", s.Function, shortenPath(s.File)),
+			comparisonLabel(s),
 			s.CRAP)
 	}
+}
+
+// scoreIdentity identifies one function within a single report: file,
+// function name, and its line span. Unlike scoreKey it tells apart
+// functions that share a file and name.
+func scoreIdentity(s Score) string {
+	return fmt.Sprintf("%s:%s:%d:%d", s.File, s.Function, s.Line, s.EndLine)
+}
+
+// comparisonLabel renders a function for the comparison text tables
+// as "name (file:line)", so functions sharing a name stay apart.
+func comparisonLabel(s Score) string {
+	return fmt.Sprintf("%s (%s:%d)", s.Function, shortenPath(s.File), s.Line)
 }
