@@ -121,6 +121,10 @@ jobs:
   # Coverage of the pull request's base commit, built with the same
   # test command as unit-and-integration, so the gaze gate compares like
   # with like. Pull requests only: a push has no base to compare against.
+  # Failing base tests only warn as long as they wrote coverage: the base's
+  # failures are not this PR's, and failing on them would block every code
+  # PR while main is red, including the one that fixes it. The PR's own
+  # tests stay strict in unit-and-integration.
   base-coverage:
     name: Base Coverage
     needs: scope
@@ -143,7 +147,19 @@ jobs:
           check-latest: true
 
       - name: Test
+        id: test
+        continue-on-error: true
         run: go test -race -count=1 -short -timeout 15m -coverprofile=coverage.out ./...
+
+      - name: Check coverage of failing base
+        if: steps.test.outcome != 'success'
+        run: |
+          set -euo pipefail
+          if [ ! -s coverage.out ] || ! grep -qv '^mode:' coverage.out; then
+            echo "::error::The base commit's tests failed and wrote no coverage, so the gaze gate has nothing to compare against."
+            exit 1
+          fi
+          echo "::warning::The base commit's tests fail. The gaze gate compares against the coverage they still wrote, which may be low, so it can miss a small regression until the base is fixed."
 
       - name: Upload coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
