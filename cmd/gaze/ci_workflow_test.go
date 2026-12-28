@@ -46,6 +46,8 @@ type ciStep struct {
 	Run   string            `yaml:"run"`
 	Shell string            `yaml:"shell"`
 	If    string            `yaml:"if"`
+
+	ContinueOnError bool `yaml:"continue-on-error"`
 }
 
 // ciNeeds accepts `needs:` in both spellings GitHub Actions allows: a
@@ -378,6 +380,73 @@ func TestCIWorkflow_GazeGateWiring(t *testing.T) {
 	with := withs.Jobs["gaze-gate"].With
 	if with["coverage-artifact"] != "coverage-out" || with["base-coverage-artifact"] != "coverage-base" || with["build-from-source"] != true {
 		t.Errorf("gaze-gate with = %v, want coverage-out, coverage-base, and build-from-source: true", with)
+	}
+}
+
+// A red base must not block the PR that fixes it: base-coverage tolerates
+// failing base tests, but only when they wrote coverage blocks for the
+// gate to compare against. The check runs exactly when the tests did not
+// succeed and before the upload. The unit job never tolerates a failure.
+func TestCIWorkflow_BaseCoverageToleratesFailingBase(t *testing.T) {
+	wf := loadCIWorkflow(t, "test.yml")
+	testAt, checkAt, uploadAt := -1, -1, -1
+	steps := wf.Jobs["base-coverage"].Steps
+	for i, step := range steps {
+		switch {
+		case step.Name == "Test":
+			testAt = i
+		case step.Name == "Check coverage of failing base":
+			checkAt = i
+		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
+			uploadAt = i
+		}
+		if step.ContinueOnError != (step.Name == "Test") {
+			t.Errorf("base-coverage step %d (%q) continue-on-error = %v; only Test may tolerate a failure", i, step.Name, step.ContinueOnError)
+		}
+	}
+	if testAt < 0 || checkAt <= testAt || uploadAt <= checkAt {
+		t.Fatalf("base-coverage step order: Test %d, check %d, upload %d; want all three in that order", testAt, checkAt, uploadAt)
+	}
+	check := steps[checkAt]
+	if steps[testAt].ID != "test" || check.If != "steps.test.outcome != 'success'" {
+		t.Errorf("Test id = %q, check if = %q; the check must run exactly when the base tests did not succeed", steps[testAt].ID, check.If)
+	}
+	for _, step := range wf.Jobs["unit-and-integration"].Steps {
+		if step.ContinueOnError {
+			t.Errorf("unit-and-integration step %q must not continue on error", step.Name)
+		}
+	}
+
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("skipping: bash not found in PATH")
+	}
+	const noProfile = "-"
+	for _, tc := range []struct {
+		name, profile, want string
+		pass                bool
+	}{
+		{"coverage written", "mode: atomic\nexample.com/m/a.go:1.1,2.2 1 0\n", "::warning::", true},
+		{"no profile", noProfile, "::error::", false},
+		{"empty profile", "", "::error::", false},
+		{"mode line only", "mode: atomic\n", "::error::", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.profile != noProfile {
+				if err := os.WriteFile(filepath.Join(dir, "coverage.out"), []byte(tc.profile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("bash", "-c", check.Run)
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.pass {
+				t.Errorf("check error = %v, want pass = %v\n%s", err, tc.pass, out)
+			}
+			if !strings.HasPrefix(string(out), tc.want) {
+				t.Errorf("check output = %q, want prefix %q", out, tc.want)
+			}
+		})
 	}
 }
 
