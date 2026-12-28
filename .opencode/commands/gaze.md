@@ -6,7 +6,6 @@ description: >
   agent.
 agent: gaze-reporter
 ---
-<!-- scaffolded by gaze dev -->
 
 <protect>
 # Command: /gaze
