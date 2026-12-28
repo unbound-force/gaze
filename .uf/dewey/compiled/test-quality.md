@@ -1,7 +1,7 @@
 ---
 topic: test-quality
 tier: draft
-compiled_at: 2026-12-27T23:23:10Z
+compiled_at: 2026-12-28T07:41:12Z
 compiled_by: dewey-distill-auto
 synthesis_model: gpt-6.2-sol
 sources:
@@ -56,6 +56,15 @@ sources:
   - test-quality-20261123T210832-jay-flowers
   - test-quality-20261124T211807-jay-flowers
   - test-quality-20261125T032754-jay-flowers
+  - test-quality-20261201T081948-jay-flowers
+  - test-quality-20261201T090640-jay-flowers
+  - test-quality-20261201T130313-jay-flowers
+  - test-quality-20261201T162255-jay-flowers
+  - test-quality-20261201T162258-jay-flowers
+  - test-quality-20261207T045202-jay-flowers
+  - test-quality-20261207T061515-jay-flowers
+  - test-quality-20261214T071307-jay-flowers
+  - test-quality-20261214T071308-jay-flowers
 ---
 
 # test-quality
@@ -92,8 +101,14 @@ A golden file or table of single-directive inputs can pin parser results without
 For `parseGoModVersion`, put a malformed `go ` directive before a valid one: stopping at the first directive yields the documented fallback, while continuing returns the later version. [test-quality-20261031T233501-jay-flowers]
 For any first-match, last-match, or precedence rule, include an input for which the competing strategies produce different observable results. [test-quality-20261031T233501-jay-flowers]
 
+When one list is the documented alignment authority for another, make the fields disagree at the same index and assert that the authority wins; agreeing fixtures cannot distinguish alignment from copying the companion entry verbatim. [test-quality-20261214T071307-jay-flowers]
+In `alignDegradedDetails`, make `details[i].Package` disagree with `packages[i]` and assert that the repaired detail uses `packages[i]`. [test-quality-20261214T071307-jay-flowers]
+
 When adding an opt-in, fail-closed validation gate, add a test that proves the ungated invocation succeeds with an input the gate would reject. [test-quality-20261031T233510-jay-flowers]
 In the gaze init scaffold review, the new plain-init cases all used `v2.4.0`, leaving the opt-out contract protected only by older cases using `dev`, an empty string, or `test`; normalizing those fixtures could silently remove that coverage. [test-quality-20261031T233510-jay-flowers]
+
+When a shell test matrix discards output and checks only exit codes, satisfy every other validation check so exactly one can cause the expected failure. [test-quality-20261201T130313-jay-flowers]
+In the workflow-floor matrix, the `second-floor-below-tag` case supplies a Go floor tag containing the required workflow, so ignoring `minAnalyzerWorkflowTag` would make the case pass instead of returning exit status 1. [test-quality-20261201T130313-jay-flowers]
 
 For a skip-on-error stream parser, interleave valid events with junk so the test distinguishes skipping a bad line from stopping at it; all-valid and all-invalid inputs cannot expose the loss of valid events after a bad line. [test-quality-20261102T213919-jay-flowers]
 If the contract says discarded lines are counted, surface that count on success as well as failure and assert the exact count in the mixed case, where extraction can succeed despite partial degradation. [test-quality-20261102T211734-jay-flowers]
@@ -129,6 +144,27 @@ When multiple variants depend on the same search block, give that block one name
 Use the exact defective state from a field survey when it is available; the duplicate-marker regression fixture keeps the old frontmatter, both observed marker lines, and the stale body rather than approximating the incident. [test-quality-20261116T193514-jay-flowers]
 Check whether a staged file affects the outcome it claims to establish: `isGeneratedFile` returns false if opening the path fails, so an ordinary file is unnecessary when the only goal is a non-generated classification. [gaze-20261207T061520-jay-flowers]
 Before changing a shared fake, verify reviewer-cited paths against disk and search all consumers for hard-coded counts; adding a row to the fake analyzer broke tests outside the initially reviewed path. [review-hallucination-gotcha-20260928T223215-jay-flowers]
+
+## Test order and value stability separately
+
+A repeated-invocation byte comparison can expose Go map iteration nondeterminism only if the iterated map has at least two keys; a fixture whose tests all resolve to one target leaves that path untested, and a sort tie-breaking test needs a genuine tie. [test-quality-20261201T081948-jay-flowers]
+Pair per-index ownership checks that look up the owner by ID with an explicit canonical-order expectation, because correct attribution can hold in any order. [test-quality-20261201T081948-jay-flowers]
+Before asserting canonical gap order, fail setup with a fixture-wiring diagnostic if the expected order coincides with either ID-lexicographic or location-lexicographic order, so a fixture edit cannot make the wrong sort pass. [test-quality-20261201T162255-jay-flowers]
+
+Repeat the build in one process to catch map iteration instability cheaply, then compare JSON across fresh analyzer subprocesses through the full protocol to catch order or content that depends on process state. [test-quality-20261201T162258-jay-flowers]
+In PR #454, the unit test invokes `BuildQualityFromMappings` 25 times and checks for byte-identical JSON, while the session test compares 5 fresh analyzer sessions against the first and uses a `testing.Short` skip, a `GAZE_COVERAGE_RUN` recursion guard, and `t.TempDir`. [test-quality-20261201T162258-jay-flowers]
+
+Repeated byte identity cannot detect a deterministic score change; pin unchanged scores against hand-derived expectations or goldens captured at the pre-change merge base. [test-quality-20261201T090640-jay-flowers, test-quality-20261201T162255-jay-flowers]
+Record the oracle’s provenance in the plan or task so a golden generated from the post-change build cannot bless the regression it is meant to catch. [test-quality-20261201T090640-jay-flowers]
+
+## Test joins against collisions and reversed input
+
+A last-write-wins join on file and start line can assign one function’s coverage to every function on that line, while a basename index can mix results from distinct files that share a basename. [test-quality-20261207T045202-jay-flowers, test-quality-20261207T061515-jay-flowers]
+Use all identity data both sides already carry, including the function name, and store the value and entry count per key so a lookup can reject ambiguous keys rather than choosing an arbitrary neighbor. [test-quality-20261207T045202-jay-flowers, test-quality-20261207T061515-jay-flowers]
+Try named exact, positional exact, named basename, then positional basename; accept a weaker positional match only when its key has exactly one entry, and return the conservative 0% when no unambiguous match is available. [test-quality-20261207T045202-jay-flowers, test-quality-20261207T061515-jay-flowers]
+
+Run every collision regression table in both the original and fully reversed input order and assert the same expected result per key; a last-write-wins bug can produce the right result in one order by chance. [test-quality-20261207T045202-jay-flowers, test-quality-20261207T061515-jay-flowers]
+Run one end-to-end case through mock providers in both emission orders as well, checking that the joined coverage propagates correctly into CRAP scores and fix strategies. [test-quality-20261207T045202-jay-flowers]
 
 ## Give formatting helpers independent, exact expectations
 
@@ -166,6 +202,7 @@ Have the CLI reuse the renderer’s golden fixtures, and guard the fixture manif
 
 For additive `omitempty` JSON fields, marshal the production type and a pre-change mirror struct on a healthy fixture and require byte identity. [json-compat-20261214T183257-jay-flowers]
 Assert the new key is absent on healthy output and present on degraded output, and validate JSON marshaled from real production structs against the embedded schema so hand-built fixtures cannot hide a tag typo. [json-compat-20261214T183257-jay-flowers]
+Make presence and omission fatal fixture preconditions *before* schema validation: check the marshaled variants for the key under test, as with `gap_targets` and `ssa_all_degraded`, so a mistyped tag or mistaken omission cannot leave a schema check passing without exercising the field. [test-quality-20261201T162255-jay-flowers, test-quality-20261214T071308-jay-flowers]
 
 At a reusable-workflow boundary, assert every forwarded `with:` input as well as the `secrets:` mappings; a dropped input or mistyped expression can fall back to an empty value or a default and escape notice until a dispatch-only workflow runs. [test-quality-20261123T210832-jay-flowers]
 Use table-driven exact-line checks for static forwarding, but derive shared values from their live source: for release `ci_checks`, read the upstream job names and Go-version matrix so changing the producer without updating the consumer fails the test. [test-quality-20261123T210832-jay-flowers, test-architecture-20261214T160015-jay-flowers]
