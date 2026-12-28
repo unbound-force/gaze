@@ -271,6 +271,14 @@ type ComparisonSummary struct {
 	// where every one of Regressions fails.
 	RegressionViolations *int `json:"regression_violations,omitempty"`
 
+	// AmbiguousMatches counts current functions that share a file and
+	// name with other functions and could not be paired with one
+	// baseline entry with confidence. They are judged as new functions
+	// against the absolute thresholds, and the baseline entries left
+	// over are reported removed. Zero (omitted from JSON) when every
+	// function was matched or genuinely new.
+	AmbiguousMatches int `json:"ambiguous_matches,omitempty"`
+
 	Passed bool `json:"passed"`
 }
 

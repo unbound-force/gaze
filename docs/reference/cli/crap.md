@@ -202,6 +202,16 @@ With this scope, the text output counts the failing regressions (`3 regressions 
 
 An explicit `--baseline` is also compared when `--analyzer` or `--language` is set, with the same rules. External-analyzer runs never auto-detect `.gaze/baseline.json`.
 
+### Functions that share a name
+
+Functions are matched between the baseline and the current report on their file and name. Several functions can share both, such as TypeScript methods named `execute` in one file or two Go `init` functions. Gaze pairs those one to one without using line numbers, because any edit above a function moves it:
+
+1. Functions with identical measurements (complexity, length, coverage, CRAP, GazeCRAP) pair first. They are unchanged, so adding, removing, reordering or moving any of them reports nothing.
+2. A function whose complexity and length match exactly one function on the other side pairs with it: the same code with different coverage.
+3. When one function is left on each side, they pair: the function that was edited.
+
+Anything left on both sides is ambiguous. Those current functions are judged as new functions against the new-function thresholds rather than against a guessed baseline, so a function over a threshold fails instead of passing on a worse neighbor's score, and the leftover baseline entries are reported removed. The text output prints how many functions were judged this way, and the JSON `comparison` object carries the count as `ambiguous_matches` (omitted when zero). Comparison tables label every function as `name (file:line)`.
+
 ### Baseline path compatibility
 
 Baselines saved by gaze v1.9.x and earlier record absolute file paths; current reports record module-relative paths. When such a baseline is loaded, `gaze crap` rewrites each absolute path to module-relative form before the `file:function` comparison. This happens automatically when the absolute paths sit under the current module directory — the same checkout path as when the baseline was generated.
