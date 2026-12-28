@@ -1,13 +1,15 @@
 ---
 topic: crapload-decompose-pr2a
 tier: draft
-compiled_at: 2026-12-14T07:33:09Z
+compiled_at: 2026-12-27T23:11:10Z
 compiled_by: dewey-distill-auto
 synthesis_model: gpt-6.2-sol
 sources:
   - crapload-decompose-pr2a-20260708T161910-yvonne-devlin
   - crapload-decompose-pr2a-20260708T161917-yvonne-devlin
   - crapload-decompose-pr2a-20260708T161923-yvonne-devlin
+  - crapload-decompose-pr2b-20260716T100551-yvonne-devlin
+  - crapload-decompose-pr2b-20260716T100559-yvonne-devlin
 ---
 
 # crapload-decompose-pr2a
@@ -16,7 +18,11 @@ sources:
 
 `BuildContractCoverageFunc` had a CRAP score of 506 and complexity of 22, with three independent concerns interleaved in one loop: effects discovery, coverage map construction, and reason computation [crapload-decompose-pr2a-20260708T161910-yvonne-devlin]. Extracting each concern into its own helper with an explicit dependency reduced the function’s complexity to 7 in one PR [crapload-decompose-pr2a-20260708T161910-yvonne-devlin].
 
+For complex Go AST walkers, look for three phases to extract: setup (collect initial state), processing (iterate and transform), and matching (check the result) [crapload-decompose-pr2b-20260716T100551-yvonne-devlin]. In `matchContainerUnwrap`, this split lowered the parent function’s complexity from 50 to 8, but the extracted processing helper, `traceForwardDataFlow`, landed at 32 rather than the design estimate of about 12 [crapload-decompose-pr2b-20260716T100551-yvonne-devlin]. Nested `ast.Inspect` closures, convergence loops that run multiple passes, and transformation-call detection account for much of the branching that stays in the helper [crapload-decompose-pr2b-20260716T100551-yvonne-devlin]. When planning similar AST refactors, expect the core loop to retain roughly 60–70% of the original complexity: the gain is isolating concerns, not necessarily reducing the total branch count [crapload-decompose-pr2b-20260716T100551-yvonne-devlin].
+
 Use a function parameter such as `loadAndAnalyzeFn` or the existing `contractCoverageDeps` struct so tests can inject synthetic data instead of loading real Go packages [crapload-decompose-pr2a-20260708T161910-yvonne-devlin]. Because those tests do not call `packages.Load`, they do not need a `testing.Short()` guard and can contribute coverage to CRAPload even under `-short` [crapload-decompose-pr2a-20260708T161910-yvonne-devlin].
+
+For AST tests that need `types.Object`, `types.Info`, or `ast.File`, use the `parseAndTypeCheck` pattern from `internal/quality/container_unwrap_internal_test.go`: parse a Go source string and type-check it with `Importer: nil`, deliberately ignoring import resolution errors instead of loading real packages [crapload-decompose-pr2b-20260716T100559-yvonne-devlin]. If the function also needs a `*packages.Package`, as `traceForwardDataFlow` does to iterate over `Syntax`, use `parseAndTypeCheckWithFset` to obtain the file set and construct a minimal `packages.Package{Syntax: []*ast.File{file}, TypesInfo: info, Fset: fset}` [crapload-decompose-pr2b-20260716T100559-yvonne-devlin]. For classifiers such as `isByteLikeParam` and `isPointerDestParam`, skip parsing and build `types.Type` values directly with constructors such as `types.NewSlice`, `types.NewPointer`, and `types.NewInterfaceType`, since the classifiers only need type metadata [crapload-decompose-pr2b-20260716T100559-yvonne-devlin].
 
 ## Compare implementations before deduplicating
 
