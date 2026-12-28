@@ -614,8 +614,14 @@ validating output or generating client types.`,
 	}
 }
 
-// runCrap is the extracted, testable body of the crap command.
-func runCrap(p crapParams) error {
+// validateCrapParams runs runCrap's pre-flight flag validation: the
+// output format, and the --baseline-regressions scope, which is
+// canonicalized into p before any analysis runs so the Go-native and
+// external-analyzer comparison paths read the same scope. The
+// validation branches live in a helper rather than inline in runCrap
+// so runCrap's complexity, and with it its CRAP score, stays flat as
+// flag validation grows.
+func validateCrapParams(p *crapParams) error {
 	if err := cliutil.ValidateFormat(p.format, "html"); err != nil {
 		return err
 	}
@@ -624,6 +630,14 @@ func runCrap(p crapParams) error {
 		return fmt.Errorf("--baseline-regressions: %w", err)
 	}
 	p.baselineRegressions = string(scope)
+	return nil
+}
+
+// runCrap is the extracted, testable body of the crap command.
+func runCrap(p crapParams) error {
+	if err := validateCrapParams(&p); err != nil {
+		return err
+	}
 
 	// Resolve the analysis root (design D2, AR-FR-001/002): an explicitly
 	// set --analysis-root is validated and canonicalized pre-flight and
