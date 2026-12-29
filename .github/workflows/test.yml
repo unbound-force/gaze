@@ -26,7 +26,7 @@ jobs:
   # outputs code == 'false' only for Dewey learnings PRs and
   # toolkit rollout PRs, and 'true' for pushes and everything else.
   scope:
-    uses: jflowers/ship/.github/workflows/pr-scope.yml@89679f740f9a24b84eeb70d28ccefec616313f01 # v0.13.0
+    uses: jflowers/ship/.github/workflows/pr-scope.yml@597a30fc38b5ed107fb7e51997a6911ff6266700 # v0.14.2
     permissions:
       contents: read
 
